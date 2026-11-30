@@ -4,7 +4,11 @@ Python PR #50 (htibcsike, "Preserve guide, recording and backup
 data"), merged on Forgejo as 33c4894f and shipped as Python
 v1.152.8, fixed ten data-preservation defects. Ported to the
 Rust client under Brandon's cross-version parity rule; ships as
-v0.4.45. Data compatibility both ways is unchanged: no persisted
+v0.4.46. (It was prepared as v0.4.45, but a help catch-up
+release took that number on Forgejo main while this port was
+in flight — published 2026-11-30 with run 46522059050 green —
+so this port renumbered to v0.4.46 and rebased onto it.)
+Data compatibility both ways is unchanged: no persisted
 file shape changes (config normalization rewrites the source
 lists to the same entries Python's loader keeps).
 
@@ -98,8 +102,9 @@ No new translatable strings: the port reuses the existing
 
 ## Gate
 
-Recorded 2026-11-30 on the final tree (commits d44052d core,
-ec06b96 app, 4fbfea7 release prep, plus the gate-fixes commit):
+Recorded 2026-11-30 on the final tree (the port, release-prep
+and gate-fixes commits on top of Forgejo main dda45e0, plus the
+renumber commit):
 `cargo fmt --all -- --check` clean; `cargo clippy --locked
 --workspace --all-targets -- -D warnings` clean (fallout fixed
 in the port's own code: `normalize` split so the source-list
