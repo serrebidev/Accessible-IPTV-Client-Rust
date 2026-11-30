@@ -29334,12 +29334,33 @@ fn finish_staged_download(
             row.done = done;
         }
     };
-    if complete && std::fs::rename(&finished.out_path, &staged.final_path).is_ok() {
-        set_row(wiring, "Done".to_string(), true);
+    if complete {
+        // PR #50: publish without overwriting — a file created at
+        // the destination during the capture is preserved, and a
+        // failed publication keeps the finished capture at its
+        // .part path and reports that path, like Python's settle.
+        let published =
+            iptv_core::recording::publish_new_file(&finished.out_path, &staged.final_path).is_ok();
+        if published {
+            let _ = std::fs::remove_file(&finished.out_path);
+        }
+        let settled_path = if published {
+            staged.final_path.clone()
+        } else {
+            finished.out_path.clone()
+        };
+        {
+            let mut rows = wiring.downloads.borrow_mut();
+            if let Some(row) = rows.iter_mut().find(|row| row.key == key) {
+                row.progress = "Done".to_string();
+                row.done = true;
+                row.destination = settled_path.to_string_lossy().into_owned();
+            }
+        }
         status.set_label(&format!("Download finished: {}", staged.programme.title));
         // N15: Python confirms a finished download in a box
         // (queued behind any open modal, N18).
-        let path = staged.final_path.to_string_lossy().into_owned();
+        let path = settled_path.to_string_lossy().into_owned();
         show_or_queue_notification(
             frame,
             &trf("Download complete:\n{path}", &[("path", &path)]),
@@ -30077,11 +30098,18 @@ fn poll_downloads(wiring: &Wiring, status: Status) {
                 }),
             ),
             iptv_core::downloads::DownloadEvent::Finished { id, result } => match result {
-                Ok(bytes) => (
+                Ok((bytes, settled)) => (
                     id,
                     Box::new(move |row: &mut DownloadRow| {
                         row.progress = format!("Done ({})", format_bytes(bytes));
                         row.done = true;
+                        // PR #50: the destination was taken during
+                        // the download; the file settled at its
+                        // .part path, which is what the row reports.
+                        let settled = settled.to_string_lossy().into_owned();
+                        if settled != row.destination {
+                            row.destination = settled;
+                        }
                     }),
                 ),
                 Err(error) => (
