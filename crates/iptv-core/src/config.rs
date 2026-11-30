@@ -273,43 +273,7 @@ impl Config {
                     .collect(),
             ),
         );
-        // Guide source lists are string lists in both spellings:
-        // Python's `epgs` (the key its manager and backup format
-        // use) and this port's legacy `epg_urls`. Normalizing both
-        // keeps an imported Python backup's guide list intact and
-        // loadable instead of preserved-but-ignored (audit E01).
-        // PR #50: the persisted form keeps only real entries —
-        // Python's `_normalize_source_lists` drops non-string
-        // entries instead of stringifying them, on load and save
-        // alike (normalize runs in both). A bare comma string
-        // keeps this port's legacy split (E01).
-        for key in ["epgs", "epg_urls"] {
-            let list = normalize_source_strings(self.values.get(key));
-            self.values.insert(key.to_string(), json!(list));
-        }
-        // PR #50, same rule for `playlists`: valid entries are
-        // non-empty strings and provider records (objects); any
-        // other entry is dropped, order preserved, and a container
-        // that is not a list becomes an empty list. A bare string
-        // keeps the legacy read in `configured_entries`.
-        match self.values.get("playlists") {
-            Some(Value::Array(entries)) => {
-                let kept: Vec<Value> = entries
-                    .iter()
-                    .filter(|entry| match entry {
-                        Value::String(text) => !text.is_empty(),
-                        Value::Object(map) => !map.is_empty(),
-                        _ => false,
-                    })
-                    .cloned()
-                    .collect();
-                self.values.insert("playlists".to_string(), json!(kept));
-            }
-            Some(Value::String(_)) | None => {}
-            Some(_) => {
-                self.values.insert("playlists".to_string(), json!([]));
-            }
-        }
+        self.normalize_source_lists();
         for key in ["prefer_audio_description", "shutdown_after_recordings"] {
             let flag = coerce_bool(self.values.get(key), false);
             self.values.insert(key.to_string(), json!(flag));
@@ -432,6 +396,42 @@ impl Config {
         }
     }
 
+    /// The persisted source lists keep only their valid entries
+    /// (Python's `_normalize_source_lists`, PR #50), on load and
+    /// save alike — `normalize` runs in both. Guide sources are
+    /// strings in both spellings (Python's `epgs` and this port's
+    /// legacy `epg_urls`, audit E01); non-string entries drop
+    /// instead of being stringified, and a bare comma string
+    /// keeps the legacy split. `playlists` entries are non-empty
+    /// strings and provider records (objects); anything else
+    /// drops, order preserved, and a container that is not a
+    /// list becomes an empty list. A bare string keeps the
+    /// legacy read in the app's `configured_entries`.
+    fn normalize_source_lists(&mut self) {
+        for key in ["epgs", "epg_urls"] {
+            let list = normalize_source_strings(self.values.get(key));
+            self.values.insert(key.to_string(), json!(list));
+        }
+        match self.values.get("playlists") {
+            Some(Value::Array(entries)) => {
+                let kept: Vec<Value> = entries
+                    .iter()
+                    .filter(|entry| match entry {
+                        Value::String(text) => !text.is_empty(),
+                        Value::Object(map) => !map.is_empty(),
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect();
+                self.values.insert("playlists".to_string(), json!(kept));
+            }
+            Some(Value::String(_)) | None => {}
+            Some(_) => {
+                self.values.insert("playlists".to_string(), json!([]));
+            }
+        }
+    }
+
     #[must_use]
     pub fn favorites(&self) -> Vec<String> {
         coerce_string_list(self.values.get("favorites"))
@@ -536,7 +536,7 @@ pub struct Loaded {
 
 /// Parse config JSON the way Python's `json` module does: a
 /// number beyond the f64 range (1e309) is infinity there, while
-/// serde_json refuses the whole document — which would condemn
+/// `serde_json` refuses the whole document — which would condemn
 /// an otherwise good config to the `.corrupt` path (PR #50).
 /// On a strict-parse failure, retry once with each overflowing
 /// number literal quoted as a string: the coercion helpers parse
@@ -791,8 +791,8 @@ mod tests {
         // A "1e309" inside a string value is text, not a number:
         // the lenient pass must leave it alone.
         let raw = r#"{"announcement_level": 1, "notes": "level 1e309 test"}"#;
-        let config = Config::from_json(parse_json_lenient(raw).expect("lenient parse"))
-            .expect("object");
+        let config =
+            Config::from_json(parse_json_lenient(raw).expect("lenient parse")).expect("object");
         assert_eq!(config.raw()["notes"], json!("level 1e309 test"));
         assert_eq!(config.raw()["announcement_level"], json!(1));
     }

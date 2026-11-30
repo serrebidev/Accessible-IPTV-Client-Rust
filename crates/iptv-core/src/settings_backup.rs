@@ -765,10 +765,7 @@ mod tests {
         let config = br#"{"playlists": ["https://example.invalid/list.m3u"], "epgs": []}"#;
         let envelope = export_settings(config, "secret").unwrap();
         let refused = export_settings_limited(config, "secret", envelope.len() - 1);
-        assert_eq!(
-            refused.unwrap_err(),
-            "Settings are too large to back up."
-        );
+        assert_eq!(refused.unwrap_err(), "Settings are too large to back up.");
         // And the full-size export still imports back.
         assert_eq!(import_settings(&envelope, "secret").unwrap(), config);
     }

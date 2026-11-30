@@ -98,4 +98,16 @@ No new translatable strings: the port reuses the existing
 
 ## Gate
 
-To be filled in with the recorded results before shipping.
+Recorded 2026-11-30 on the final tree (commits d44052d core,
+ec06b96 app, 4fbfea7 release prep, plus the gate-fixes commit):
+`cargo fmt --all -- --check` clean; `cargo clippy --locked
+--workspace --all-targets -- -D warnings` clean (fallout fixed
+in the port's own code: `normalize` split so the source-list
+rule lives in its own method, a backticked name in the lenient
+parser's doc, a type alias in the downloads tests);
+`cargo test --locked --workspace` 572 passed / 0 failed
+(iptv-core 527, iptv-app 25, iptv-vlc 9, remaining suites 11 —
+the baseline 567 plus the five new tests named above);
+playlist parity PASS against the a29ad9a3 checkout;
+`git diff --check` clean; `msgfmt --check` clean on all 13
+catalogues (no new strings in this port).

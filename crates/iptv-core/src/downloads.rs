@@ -485,10 +485,9 @@ mod tests {
         dir.join(name)
     }
 
-    fn collect_finished(
-        worker: &DownloadWorker,
-        want: usize,
-    ) -> Vec<(u64, Result<(u64, PathBuf), String>)> {
+    type FinishedResult = Result<(u64, PathBuf), String>;
+
+    fn collect_finished(worker: &DownloadWorker, want: usize) -> Vec<(u64, FinishedResult)> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut finished = Vec::new();
         while finished.len() < want {
@@ -688,8 +687,14 @@ mod tests {
         std::fs::write(&dest, b"independent recording").expect("dest");
         let settled = settle_download(&part, &dest);
         assert_eq!(settled, part);
-        assert_eq!(std::fs::read(&dest).expect("dest"), b"independent recording");
-        assert_eq!(std::fs::read(&part).expect("part"), b"finished new download");
+        assert_eq!(
+            std::fs::read(&dest).expect("dest"),
+            b"independent recording"
+        );
+        assert_eq!(
+            std::fs::read(&part).expect("part"),
+            b"finished new download"
+        );
         let _ = std::fs::remove_dir_all(dest.parent().expect("parent"));
     }
 
