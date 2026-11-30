@@ -997,12 +997,12 @@ pub fn check_destination(dir: &Path, reserve_mib: Option<i64>) -> Result<Storage
 /// Publish a staged file under a new name without ever
 /// replacing an existing file (Python `recording_storage.
 /// publish_new_file`, shared by the buffer clip save and the
-/// recording excerpt export since PR #46): on Windows a plain
-/// rename (which refuses an existing target); elsewhere a hard
-/// link, falling back on filesystems without links to an
-/// exclusive creation followed by a replace of the empty
-/// placeholder. The caller guarantees the destination is new
-/// and removes the staged file afterwards.
+/// recording excerpt export since PR #46): a hard link on every
+/// platform (a plain Windows rename would replace the target —
+/// caught by the PR #50 settle test on the Windows CI leg);
+/// falling back on filesystems without links to an exclusive
+/// creation followed by copying the bytes in. The caller
+/// removes the staged file afterwards.
 ///
 /// # Errors
 ///
@@ -1010,7 +1010,38 @@ pub fn check_destination(dir: &Path, reserve_mib: Option<i64>) -> Result<Storage
 pub fn publish_new_file(temporary: &Path, destination: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        return std::fs::rename(temporary, destination).map_err(|e| e.to_string());
+        // A plain rename would REPLACE an existing destination
+        // (std uses MOVEFILE_REPLACE_EXISTING), breaking the
+        // exclusive contract. Mirror Python: hard link first;
+        // where links are unavailable, claim the name with an
+        // exclusive create and copy the bytes in, removing the
+        // claimed name again if the copy fails.
+        match std::fs::hard_link(temporary, destination) {
+            Ok(()) => return Ok(()),
+            Err(link_error) => {
+                let mut target = match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(destination)
+                {
+                    Ok(file) => file,
+                    Err(_) => return Err(link_error.to_string()),
+                };
+                let copied = std::fs::File::open(temporary)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut source| {
+                        std::io::copy(&mut source, &mut target).map_err(|e| e.to_string())
+                    });
+                return match copied {
+                    Ok(_) => Ok(()),
+                    Err(error) => {
+                        drop(target);
+                        let _ = std::fs::remove_file(destination);
+                        Err(error)
+                    }
+                };
+            }
+        }
     }
     #[cfg(not(windows))]
     {

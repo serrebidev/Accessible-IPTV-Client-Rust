@@ -30,6 +30,15 @@ lists to the same entries Python's loader keeps).
    Tests: `settle_keeps_both_files_when_the_destination_was_taken`,
    `settle_publishes_to_a_free_destination`; the `DownloadEvent`
    result now carries the settled path.
+   The new settle test caught a real pre-existing bug on the
+   Windows CI leg (run 46530473202): `publish_new_file`'s
+   Windows arm was a plain rename, and std's Windows rename
+   replaces an existing destination, so the exclusive contract
+   never held on Windows — for downloads or for the PR #46
+   excerpt export. The Windows arm now hard-links first and
+   falls back to an exclusive create plus a byte copy, exactly
+   like Python. The v0.4.46 tag therefore moved to the fix
+   commit and the release was re-dispatched.
 2. Legacy backup size limit (fix 3).
    `settings_backup::export_settings` checked only the plaintext
    length; base64 growth could push the encrypted envelope past
