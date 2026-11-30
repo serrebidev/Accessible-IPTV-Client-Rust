@@ -5,6 +5,15 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.46
+
+Data preservation fixes ported from the Python client's PR #50:
+
+- A finished download no longer overwrites a file created at its destination during the download: publication is exclusive, the other file is preserved, and the download is kept and reported at its temporary path.
+- An out-of-range number in the settings file (such as 1e309) recovers just the affected setting — an invalid announcement level returns to its default — instead of the whole file being set aside as corrupt.
+- Saved playlist and guide source lists are normalized whenever settings load or save: valid entries keep their order, invalid entries and wrong-type containers are cleaned out.
+- The legacy encrypted backup export checks the final encrypted size against the backup limit, so an accepted backup can always be restored.
+
 ## 0.4.45
 
 - The user guide catches up with the program. It now documents Skip This Occurrence, Repeat on Weekdays, Padding for This Recording and Find Another Airing in Scheduled Recordings; View > Assign Programme Guide; exporting and importing favourite lists; and Help > Report an issue. Review Guide Changes, Pause Recording Rule, Export Selected Recordings to Calendar, Recording Conflicts and Recording Problem Times were already covered and are unchanged.
