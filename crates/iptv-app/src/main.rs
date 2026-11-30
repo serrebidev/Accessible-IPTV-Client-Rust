@@ -976,6 +976,12 @@ struct PlayerState {
     /// PR #46: cancellation flag of a running excerpt
     /// export; stopping or loading new media sets it.
     excerpt_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// PR #49: completion flag of the last queued VLC stop,
+    /// and the URL that stop is tearing down. Until the flag
+    /// is set, the stopped player still counts against its
+    /// provider's connection limit.
+    vlc_stop_done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    last_played_url: String,
     last_spoken_cue: Option<usize>,
     /// Subtitle review state (P11): the cursor bounded by
     /// shown history, the sampled active/latest-shown indexes,
@@ -1118,6 +1124,8 @@ impl Default for PlayerState {
             play_generation: 0,
             local_playback_rate: 1.0,
             excerpt_cancel: None,
+            vlc_stop_done: None,
+            last_played_url: String::new(),
             last_spoken_cue: None,
             review: ReviewCursor::default(),
             active_cue_index: None,
@@ -1901,6 +1909,9 @@ fn bind_epg_timer(frame: Frame, wiring: &Wiring, controls: Controls) {
     let main_status = controls.status;
     let tick = clone_wiring(wiring);
     wiring.epg_timer.on_tick(move |_| {
+        // PR #49: the automatic guide deadline is checked on
+        // this timer even while the window sits in the tray.
+        refresh_epg_when_due(&tick);
         if !frame.is_shown() {
             return;
         }
@@ -3338,10 +3349,13 @@ fn drain_epg_reads(wiring: &Wiring) {
                 PendingEpgReadUi::AutoImportCheck { sources },
                 Ok(iptv_core::epg::EpgReadValue::UsableData(usable)),
             ) => finish_epg_auto_import(wiring, sources, usable),
-            (PendingEpgReadUi::AutoImportCheck { sources }, Err(error)) => {
+            (PendingEpgReadUi::AutoImportCheck { .. }, Err(error)) => {
+                // PR #49: a failed freshness check (a transient
+                // store lock, say) is not evidence the guide is
+                // unusable — skip this round cleanly instead of
+                // importing on a guess.
                 wiring.epg_check_pending.set(false);
                 iptv_core::applog::error("epg", &format!("Guide freshness check failed: {error}"));
-                finish_epg_auto_import(wiring, sources, false);
             }
             (
                 PendingEpgReadUi::Highlight {
@@ -4410,7 +4424,12 @@ type ProbeProcs = Arc<std::sync::Mutex<std::collections::HashMap<String, ProbeCh
 #[derive(Clone)]
 struct MediaProbe {
     cache: Arc<iptv_core::media_type::MediaTypeCache>,
-    inflight: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// PR #49: in-flight probes by identity, each owned by a
+    /// distinct attempt id — a superseded probe can neither
+    /// remove its replacement's registration nor publish its
+    /// stale classification.
+    inflight: Arc<std::sync::Mutex<std::collections::HashMap<String, u64>>>,
+    next_attempt: Arc<std::sync::atomic::AtomicU64>,
     procs: ProbeProcs,
     urls: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>>,
 }
@@ -4420,6 +4439,7 @@ impl MediaProbe {
         Self {
             cache: Arc::new(iptv_core::media_type::MediaTypeCache::new()),
             inflight: Arc::default(),
+            next_attempt: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             procs: Arc::default(),
             urls: Arc::default(),
         }
@@ -4429,7 +4449,17 @@ impl MediaProbe {
         self.inflight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(identity)
+            .contains_key(identity)
+    }
+
+    /// Whether `attempt` still owns the probe slot for
+    /// `identity` (PR #49).
+    fn owns(&self, identity: &str, attempt: u64) -> bool {
+        self.inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(identity)
+            == Some(&attempt)
     }
 }
 
@@ -4492,6 +4522,10 @@ fn poll_media_probe_schedule(wiring: &Wiring) {
 /// stolen from.
 fn probe_channel_media_now(wiring: &Wiring, channel: &Channel) {
     let probe = &wiring.media_probe;
+    // PR #49: no new probe while the app is closing.
+    if wiring.closing_application.get() {
+        return;
+    }
     if wiring.buffers.borrow().owns_source(&channel.url) {
         return;
     }
@@ -4530,21 +4564,24 @@ fn probe_channel_media_now(wiring: &Wiring, channel: &Channel) {
         return;
     }
     let identity = iptv_core::media_type::channel_record_key(channel);
+    let attempt = probe
+        .next_attempt
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     {
         let mut inflight = probe
             .inflight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if inflight.contains(&identity) {
+        if inflight.contains_key(&identity) {
             return;
         }
-        inflight.insert(identity.clone());
+        inflight.insert(identity.clone(), attempt);
     }
     let headers = iptv_core::playback::StreamHeaders::for_channel(channel);
     let probe = probe.clone();
     let channel_url = channel.url.clone();
     std::thread::spawn(move || {
-        run_media_probe(&probe, &identity, &channel_url, &fetch_url, &headers);
+        run_media_probe(&probe, &identity, attempt, &channel_url, &fetch_url, &headers);
     });
 }
 
@@ -4557,6 +4594,7 @@ fn probe_channel_media_now(wiring: &Wiring, channel: &Channel) {
 fn run_media_probe(
     probe: &MediaProbe,
     identity: &str,
+    attempt: u64,
     channel_url: &str,
     fetch_url: &str,
     headers: &iptv_core::playback::StreamHeaders,
@@ -4593,7 +4631,7 @@ fn run_media_probe(
             String::from_utf8_lossy(&buf).into_owned()
         });
         let handle = Arc::new(std::sync::Mutex::new(Some(child)));
-        let registered = register_probe_child(probe, identity, fetch_url, &handle);
+        let registered = register_probe_child(probe, identity, attempt, fetch_url, &handle);
         if !registered {
             if let Some(mut child) = handle
                 .lock()
@@ -4621,9 +4659,13 @@ fn run_media_probe(
             media = iptv_core::media_type::classify_probe_report(&report);
         }
     }
-    // Cleanup, Python's worker finally: a registered probe
-    // releases the provider settle slot; only a classified
-    // result is cached (an unknown answer retries next time).
+    // Cleanup, Python's worker finally — PR #49: only the
+    // attempt that still owns the slot touches the shared
+    // state. A superseded probe leaves its replacement's
+    // registration alone and publishes nothing.
+    if !probe.owns(identity, attempt) {
+        return;
+    }
     let had_proc = probe
         .procs
         .lock()
@@ -4661,14 +4703,20 @@ fn run_media_probe(
 fn register_probe_child(
     probe: &MediaProbe,
     identity: &str,
+    attempt: u64,
     fetch_url: &str,
     handle: &ProbeChild,
 ) -> bool {
+    // The inflight lock is held across the inserts: retirement
+    // takes the same lock to clear the map before draining
+    // procs, so a registration either lands before the drain
+    // (and is retired with the rest) or sees the cleared map
+    // and fails — never in between (PR #49).
     let inflight = probe
         .inflight
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !inflight.contains(identity) {
+    if inflight.get(identity) != Some(&attempt) {
         return false;
     }
     probe
@@ -5090,6 +5138,16 @@ fn single_stream_busy(
                 if iptv_core::catchup_direct::single_stream_provider_key(&request.url) == key {
                     return true;
                 }
+            }
+            // PR #49: a player whose stop is still executing
+            // on the ops worker holds its connection until the
+            // stop lands.
+            if state.session.current().is_none()
+                && vlc_stop_pending(&state)
+                && iptv_core::catchup_direct::single_stream_provider_key(&state.last_played_url)
+                    == key
+            {
+                return true;
             }
         }
     }
@@ -5520,7 +5578,10 @@ fn poll_relay_jobs(wiring: &Wiring, status: Status) {
 /// ~/Videos/Accessible IPTV Recordings like the reference default.
 fn recordings_dir(persist: &Persist) -> PathBuf {
     let configured = persist.config.borrow().string_or("recordings_dir", "");
-    if !configured.trim().is_empty() {
+    // PR #49: an invalid persisted value (not text the OS can
+    // use — a NUL byte is the concrete case) counts as unset,
+    // never as a path; the rest of the configuration stands.
+    if !configured.trim().is_empty() && !configured.contains('\0') {
         return PathBuf::from(configured.trim());
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
@@ -5700,7 +5761,9 @@ fn account_connections_in_use(wiring: &Wiring, accounts: &[ProviderAccount], key
     let mut used = 0;
     {
         let player = wiring.player.borrow();
-        if player.session.current().is_some() {
+        // PR #49: a session whose VLC stop is still executing
+        // counts too — its connection is not released yet.
+        if player.session.current().is_some() || vlc_stop_pending(&player) {
             if let Some(channel) = &player.current_channel {
                 if iptv_core::providers::channel_account_key(channel, accounts).as_deref()
                     == Some(key)
@@ -9371,9 +9434,14 @@ fn menu_recordings_action(
         REC_PADDING => prompt_schedule_padding(wiring, frame, status),
         REC_PROBLEM_TIMES => show_recording_problem_times(wiring, frame),
         REC_OPEN_FOLDER => {
+            // PR #49: creating and opening the folder runs on
+            // a worker — resolving a path on an offline network
+            // share must not freeze the window.
             let dir = recordings_dir(&wiring.persist);
-            let _ = std::fs::create_dir_all(&dir);
-            open_folder(&dir);
+            std::thread::spawn(move || {
+                let _ = std::fs::create_dir_all(&dir);
+                open_folder(&dir);
+            });
             status.set_label("Opened the recordings folder.");
         }
         REC_SET_FOLDER => {
@@ -11038,6 +11106,37 @@ fn add_dvr_job(
     ));
 }
 
+/// PR #49 (Python `_context_row_index`, selection half): a
+/// right-click targets the row under the pointer before the
+/// context menu opens. With `keep_multi`, a click inside the
+/// current selection leaves the group untouched — the menu
+/// acts on all of it; any other click collapses the selection
+/// to the clicked row and focuses it. The menu itself still
+/// arrives through the context-menu event, so it opens
+/// exactly once on every platform; on wxGTK the native event
+/// alone never selected the row at all.
+fn context_row_select(list: ListCtrl, row: i32, keep_multi: bool) {
+    let count = list.get_item_count();
+    if row < 0 || row >= count {
+        return;
+    }
+    let row64 = i64::from(row);
+    if keep_multi && list.get_item_state(row64, ListItemState::Selected) {
+        return;
+    }
+    for other in 0..count {
+        let other64 = i64::from(other);
+        if other != row && list.get_item_state(other64, ListItemState::Selected) {
+            list.set_item_state(other64, ListItemState::default(), ListItemState::Selected);
+        }
+    }
+    list.set_item_state(
+        row64,
+        ListItemState::Selected | ListItemState::Focused,
+        ListItemState::Selected | ListItemState::Focused,
+    );
+}
+
 /// The Channels right-click menu (Python's channel context menu):
 /// Play, Favorite, Record, Set Reminder..., Schedule Recording...,
 /// View EPG..., Catch-up...
@@ -11956,6 +12055,7 @@ enum VlcOp {
     },
     Stop {
         engine: iptv_vlc::VlcEngine,
+        done: std::sync::Arc<std::sync::atomic::AtomicBool>,
     },
 }
 
@@ -11976,7 +12076,10 @@ fn spawn_vlc_ops() -> std::sync::mpsc::Sender<VlcOp> {
                         *guard = Some(result);
                     }
                 }
-                VlcOp::Stop { engine } => engine.stop(),
+                VlcOp::Stop { engine, done } => {
+                    engine.stop();
+                    done.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
             }
         }
     });
@@ -12131,13 +12234,25 @@ fn queue_vlc_load(
 /// Queue a stop on the ops worker, ordered after any load
 /// already queued.
 fn queue_vlc_stop(player: &Rc<RefCell<PlayerState>>) {
-    let (engine, sender) = {
-        let state = player.borrow();
-        (state.vlc.clone(), state.vlc_ops.clone())
+    let (engine, sender, done) = {
+        let mut state = player.borrow_mut();
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        state.vlc_stop_done = Some(std::sync::Arc::clone(&done));
+        (state.vlc.clone(), state.vlc_ops.clone(), done)
     };
     if let (Some(engine), Some(sender)) = (engine, sender) {
-        let _ = sender.send(VlcOp::Stop { engine });
+        let _ = sender.send(VlcOp::Stop { engine, done });
     }
+}
+
+/// PR #49: whether the player's VLC stop is still executing
+/// on the ops worker — while it is, the stopped session's
+/// provider connection is not released yet.
+fn vlc_stop_pending(state: &PlayerState) -> bool {
+    state
+        .vlc_stop_done
+        .as_ref()
+        .is_some_and(|done| !done.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Deliver a finished worker load (P18): a superseded result
@@ -12200,6 +12315,7 @@ fn play_builtin(
     status: Status,
 ) {
     ensure_player_window(player, persist, status);
+    player.borrow_mut().last_played_url = request.url.clone();
     {
         let mut state = player.borrow_mut();
         if !vlc_engine_settled(&mut state) {
@@ -18965,6 +19081,15 @@ fn checkpoint_resume(
     if position <= 0 || length <= 0 {
         return;
     }
+    // PR #49: the checkpoint writes under the session's
+    // resume key. Continue Watching can retire that key while
+    // the media plays (the user deleted the saved position);
+    // an empty key means tracking stopped for this play, and
+    // the deleted entry must not silently come back here.
+    // Tracking resumes at the next play, which sets a key.
+    if player.borrow().resume_key.is_empty() {
+        return;
+    }
     {
         let mut state = player.borrow_mut();
         if let Some(guard) = &mut state.resume_guard {
@@ -18994,7 +19119,7 @@ fn checkpoint_resume(
         }
         state.last_checkpoint_ms = now_ms();
     }
-    let key = iptv_core::bookmarks::item_key(&channel);
+    let key = player.borrow().resume_key.clone();
     if key.is_empty() {
         return;
     }
@@ -19155,6 +19280,59 @@ fn dispatch_epg_load_mode(wiring: &Wiring, sources: Vec<String>, force: bool) {
         iptv_core::epg::EpgReadKind::UsableData { at: now_epoch() },
         PendingEpgReadUi::AutoImportCheck { sources },
     );
+}
+
+/// PR #49 (Python `_refresh_epg_when_due`): the minute timer
+/// checks the automatic guide deadline even while the window
+/// sits in the tray. Due means the incomplete-attempt retry
+/// time for these sources has come, or the sanitized interval
+/// has elapsed since the last complete import. Dispatching
+/// only enqueues the usual flow — the freshness decision
+/// itself stays on the read worker.
+fn refresh_epg_when_due(wiring: &Wiring) {
+    if wiring.closing_application.get()
+        || wiring.epg_pending.get()
+        || wiring.epg_check_pending.get()
+        || wiring.epg_deferred.get()
+        || !wiring.persist.config.borrow().bool_or("epg_enabled", true)
+    {
+        return;
+    }
+    let sources = effective_epg_sources(wiring);
+    if sources.is_empty() {
+        return;
+    }
+    let now = now_epoch();
+    let incomplete_due = {
+        let marker = wiring.epg_incomplete.borrow();
+        match &*marker {
+            Some((hash, retry_at)) if *hash == hash_epg_sources(&sources) => {
+                Some(now >= *retry_at)
+            }
+            _ => None,
+        }
+    };
+    let due = match incomplete_due {
+        Some(due) => due,
+        None => {
+            let config = wiring.persist.config.borrow();
+            let interval = iptv_core::epg::epg_auto_interval_seconds(
+                config.f64_or("epg_auto_import_interval_hours", 6.0),
+            );
+            // A zero interval forces an import at playlist
+            // startup; it must not turn this timer into a
+            // continuous reimport.
+            interval > 0.0
+                && iptv_core::epg::epg_import_interval_elapsed(
+                    config.f64_or("epg_last_import_epoch", 0.0),
+                    now,
+                    interval,
+                )
+        }
+    };
+    if due {
+        dispatch_epg_load(wiring, sources);
+    }
 }
 
 fn finish_epg_auto_import(wiring: &Wiring, sources: Vec<String>, usable: bool) {
@@ -28351,6 +28529,11 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
             }
         }
         list.popup_menu(&mut menu, None);
+    });
+    // PR #49: a right-click first targets its row (keeping a
+    // multi-row selection the click lands inside).
+    list.on_item_right_click(move |event| {
+        context_row_select(list, event.get_item_index(), true);
     });
     let wiring_m = clone_wiring(wiring);
     let ui_m = ui.clone();
