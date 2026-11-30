@@ -499,11 +499,42 @@ pub fn hash_epg_sources(sources: &[String]) -> String {
     sha1_hex(normalized.join("|").as_bytes())
 }
 
-/// Port of `_get_epg_auto_interval_seconds` + `_should_auto_import_epg`:
-/// whether an automatic (not user-forced) guide load should run.
-/// A non-positive interval means always; a changed source list, an
-/// unusable stored guide, or a missing/future last-import stamp
-/// each force a load; otherwise the saved interval must elapse.
+/// Port of `_get_epg_auto_interval_seconds` (PR #49): the
+/// automatic-import interval in seconds. A value whose seconds
+/// are not finite (NaN, infinity, or an hours figure so large
+/// the multiplication overflows) falls back to the six-hour
+/// default; negative hours clamp to zero.
+#[must_use]
+pub fn epg_auto_interval_seconds(interval_hours: f64) -> f64 {
+    let seconds = interval_hours * 3600.0;
+    if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        6.0 * 3600.0
+    }
+}
+
+/// Port of `_epg_import_interval_elapsed` (PR #49): whether
+/// the automatic-import interval has elapsed since the last
+/// import stamp. A missing, non-finite or far-future stamp
+/// counts as elapsed.
+#[must_use]
+pub fn epg_import_interval_elapsed(last_import_epoch: f64, now: i64, interval_seconds: f64) -> bool {
+    if !last_import_epoch.is_finite() || last_import_epoch <= 0.0 {
+        return true;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let now_f = now as f64;
+    if last_import_epoch > now_f + 300.0 {
+        return true;
+    }
+    now_f - last_import_epoch >= interval_seconds
+}
+
+/// Port of `_should_auto_import_epg`: whether an automatic
+/// (not user-forced) guide load should run. A changed source
+/// list forces a load; otherwise the sanitized interval must
+/// have elapsed or the stored guide must be unusable.
 #[must_use]
 pub fn should_auto_import_epg(
     sources: &[String],
@@ -513,23 +544,14 @@ pub fn should_auto_import_epg(
     interval_hours: f64,
     guide_usable: bool,
 ) -> bool {
-    if interval_hours <= 0.0 {
-        return true;
-    }
     let current_hash = hash_epg_sources(sources);
     if !current_hash.is_empty() && current_hash != last_sources_hash {
         return true;
     }
-    if !guide_usable {
-        return true;
-    }
-    if last_import_epoch <= 0 || last_import_epoch > now + 300 {
-        return true;
-    }
-    // The interval comparison is in float seconds, as in Python.
+    let interval = epg_auto_interval_seconds(interval_hours);
     #[allow(clippy::cast_precision_loss)]
-    let elapsed = (now - last_import_epoch) as f64;
-    elapsed >= interval_hours * 3600.0
+    let last = last_import_epoch as f64;
+    epg_import_interval_elapsed(last, now, interval) || !guide_usable
 }
 
 /// Local wall-clock `HH:MM` for an epoch second.
@@ -2607,8 +2629,10 @@ fn download_gz_with_resume(url: &str) -> Result<Vec<u8>, String> {
 }
 
 /// One resume attempt: download (or finish downloading) the
-/// temp file, verify it, and return its bytes. A failed
-/// attempt leaves the partial file in place for the next one.
+/// temp file, verify it, and return its bytes. A truncated
+/// attempt leaves the partial file in place for the next one;
+/// a range mismatch or a failed verification discards it
+/// (PR #49), so the next attempt starts clean.
 fn gz_download_attempt(url: &str, temp_path: &std::path::Path) -> Result<Vec<u8>, String> {
     use std::io::{Read as _, Write as _};
     let mut existing = std::fs::metadata(temp_path).map_or(0, |meta| meta.len());
@@ -2657,14 +2681,36 @@ fn gz_download_attempt(url: &str, temp_path: &std::path::Path) -> Result<Vec<u8>
             .map(str::to_string)
     };
     let content_length = header("content-length").and_then(|v| v.trim().parse::<u64>().ok());
-    let expected_total = if use_range {
-        header("content-range")
-            .and_then(|range| range.rsplit('/').next().map(str::to_string))
-            .and_then(|total| total.trim().parse::<u64>().ok())
-            .or_else(|| content_length.map(|length| existing + length))
-    } else {
-        content_length
-    };
+    // PR #49: a resumed response is validated BEFORE the local
+    // file is opened for append — the status must be 206 and
+    // the Content-Range must start exactly at the saved offset,
+    // or the assembled file could splice two different copies
+    // of the guide. A mismatch discards the partial so the
+    // next attempt starts clean.
+    let mut expected_total: Option<u64> = None;
+    let mut expected_end: Option<u64> = None;
+    if use_range {
+        let parsed = header("content-range").and_then(|value| parse_content_range(&value));
+        match (status, parsed) {
+            (206, Some((start, end, total)))
+                if start == existing && end >= start && total.is_none_or(|t| end < t) =>
+            {
+                expected_total = total;
+                expected_end = Some(end + 1);
+            }
+            (206, Some(_)) => {
+                let _ = std::fs::remove_file(temp_path);
+                return Err("Content-Range does not match the gzip download offset".to_string());
+            }
+            _ => {
+                let _ = std::fs::remove_file(temp_path);
+                return Err("Invalid Content-Range in gzip download".to_string());
+            }
+        }
+    } else if let Some(length) = content_length {
+        expected_total = Some(length);
+        expected_end = Some(length);
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -2684,27 +2730,59 @@ fn gz_download_attempt(url: &str, temp_path: &std::path::Path) -> Result<Vec<u8>
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
     let final_size = std::fs::metadata(temp_path).map_or(0, |meta| meta.len());
-    if let Some(expected) = expected_total {
-        if final_size < expected {
+    if let Some(end) = expected_end {
+        if final_size > end {
+            let _ = std::fs::remove_file(temp_path);
+            return Err("Gzip response exceeds its declared byte range".to_string());
+        }
+    }
+    let minimum_size = expected_total.or(expected_end);
+    if let Some(minimum) = minimum_size {
+        if final_size < minimum {
+            // Keep the partial bytes so a retry can resume.
             return Err(format!(
-                "incomplete gzip download: {final_size}/{expected} bytes"
+                "incomplete gzip download: {final_size}/{minimum} bytes"
             ));
         }
     }
-    // Verify gzip integrity. When the server declared a size
-    // the byte count proves completeness and only a quick
-    // header probe is needed; when it did not (chunked
-    // encoding), stream the whole file to EOF so a truncation
-    // cannot masquerade as a valid stream.
-    let verified = if expected_total.is_none() {
+    // Verify gzip integrity (PR #49). A resumed file combines
+    // two responses: matching lengths do not prove the server
+    // supplied one consistent gzip member, so resumed files —
+    // and downloads with no declared size — are streamed to
+    // EOF; only a fresh download with a declared size trusts
+    // the byte count plus a quick header probe. A failed
+    // verification discards the assembled file: it may be a
+    // splice, and the next attempt starts clean.
+    let verified = if use_range || expected_total.is_none() {
         gzip_probe(temp_path, true)
     } else {
         gzip_probe(temp_path, false)
     };
     if !verified {
-        return Err("gzip verify failed; resuming download".to_string());
+        let _ = std::fs::remove_file(temp_path);
+        return Err("Gzip verification failed; retrying from the beginning".to_string());
     }
     std::fs::read(temp_path).map_err(|e| e.to_string())
+}
+
+/// Parse a `Content-Range: bytes <start>-<end>/<total>` header
+/// (PR #49); the total may be `*` for unknown. Anything else
+/// is not a range this downloader can trust.
+fn parse_content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = value.trim().to_ascii_lowercase();
+    let rest = rest.strip_prefix("bytes ")?.to_string();
+    let (span, total) = rest.split_once('/')?;
+    let (start, end) = span.split_once('-')?;
+    let total = if total.trim() == "*" {
+        None
+    } else {
+        Some(total.trim().parse::<u64>().ok()?)
+    };
+    Some((
+        start.trim().parse::<u64>().ok()?,
+        end.trim().parse::<u64>().ok()?,
+        total,
+    ))
 }
 
 fn has_gzip_magic(path: &std::path::Path) -> bool {
@@ -3459,6 +3537,32 @@ mod tests {
             0.0,
             true
         ));
+    }
+
+    #[test]
+    fn auto_interval_sanitizes_like_python_pr49() {
+        // Python's parametrized cases: "NaN", "inf", "-inf"
+        // and 1e308 hours all fall back to the six-hour default.
+        assert_eq!(epg_auto_interval_seconds(f64::NAN), 6.0 * 3600.0);
+        assert_eq!(epg_auto_interval_seconds(f64::INFINITY), 6.0 * 3600.0);
+        assert_eq!(epg_auto_interval_seconds(f64::NEG_INFINITY), 6.0 * 3600.0);
+        assert_eq!(epg_auto_interval_seconds(1e308), 6.0 * 3600.0);
+        assert_eq!(epg_auto_interval_seconds(6.0), 6.0 * 3600.0);
+        assert_eq!(epg_auto_interval_seconds(-2.0), 0.0);
+        // Elapsed rules: missing/future stamps count as elapsed.
+        assert!(epg_import_interval_elapsed(0.0, 1_000, 21_600.0));
+        assert!(epg_import_interval_elapsed(f64::NAN, 1_000, 21_600.0));
+        assert!(epg_import_interval_elapsed(2_000.0, 1_000, 21_600.0));
+        assert!(!epg_import_interval_elapsed(900.0, 1_000, 21_600.0));
+        assert!(epg_import_interval_elapsed(900.0, 30_000, 21_600.0));
+        // Content-Range parsing: only the strict shape is trusted.
+        assert_eq!(
+            parse_content_range("bytes 100-199/200"),
+            Some((100, 199, Some(200)))
+        );
+        assert_eq!(parse_content_range("bytes 0-99/*"), Some((0, 99, None)));
+        assert_eq!(parse_content_range("items 0-1/2"), None);
+        assert_eq!(parse_content_range("bytes 5/9"), None);
     }
 
     #[test]
