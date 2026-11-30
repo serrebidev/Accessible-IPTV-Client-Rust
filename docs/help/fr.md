@@ -182,6 +182,10 @@ Afficher l'EPG…, dans le menu d'une chaîne, liste les émissions de cette cha
 
 Dans les rappels d’émissions, consultez les changements du guide pour comparer l’ancien horaire au nouveau, puis confirmez votre choix. Si le rappel a été reporté, vous pouvez conserver le décalage par rapport à la nouvelle heure de début ou rétablir le délai habituel. Cochez la case de notification pour être averti après les mises à jour du guide.
 
+### Attribuer un guide à une chaîne {#assign-programme-guide}
+
+Parfois, le guide est associé à la mauvaise chaîne, ou à aucune. Sélectionnez une chaîne en direct dans la liste des chaînes, puis choisissez Affichage > Attribuer le guide des programmes... Cherchez parmi les chaînes du guide, choisissez celle dont les programmes appartiennent à cette chaîne et confirmez. Le choix est mémorisé et utilisé pour chaque recherche de guide de cette chaîne. Choisissez Utiliser la correspondance automatique dans la même fenêtre pour revenir à la correspondance automatique.
+
 ## Rattrapage {#catch-up}
 
 Les chaînes qui tiennent une archive permettent de regarder des émissions déjà diffusées. Ces chaînes ont Rattrapage dans leur menu de la liste des chaînes. Il ouvre la fenêtre de rattrapage de la chaîne, qui liste ses émissions passées avec date et heure.
@@ -340,6 +344,13 @@ Dans le menu contextuel des enregistrements programmés, vous pouvez suspendre u
 
 Dans Enregistrements programmés, utilisez Ctrl+F pour filtrer par titre ou chaîne. Affichez les sept prochains jours, les échecs et enregistrements partiels ou les règles suspendues. Effacez la recherche et choisissez Tout pour retrouver la liste complète.
 
+Quatre autres commandes figurent au menu d’un enregistrement programmé :
+
+- Ignorer cette diffusion : pour un enregistrement répété, ignore seulement la prochaine fois qu’il enregistrerait. Le programme demande confirmation, puis indique l’heure de l’enregistrement suivant. La règle elle-même est conservée.
+- Répéter les jours de semaine... : choisissez les jours de la semaine où un enregistrement en attente se répète. Cela fonctionne sur un enregistrement sélectionné qui n’est pas une règle de série. Décochez tous les jours pour n’enregistrer qu’une fois.
+- Marge pour cet enregistrement... : réglez combien de minutes avant et après l’émission cet enregistrement seul dure, de 0 à 180, au lieu de la marge générale ci-dessous. Pour un enregistrement répété, « Appliquer aussi aux diffusions futures » reporte la même marge sur les enregistrements suivants.
+- Trouver une autre diffusion... : cherche dans le guide d’autres diffusions du même programme au cours des 14 prochains jours. Chaque résultat est marqué comme le même épisode, une rediffusion possible, ou la même heure sur une autre source, et les résultats qui entreraient en conflit avec un autre enregistrement le signalent. Choisissez-en un et confirmez pour enregistrer cette diffusion à la place. Seuls les 100 premiers résultats sont affichés.
+
 ### Marge de programmation {#schedule-padding}
 
 Les émissions commencent et finissent rarement exactement à l'heure. Enregistrements > Marge de programmation… fixe combien de minutes avant une émission un enregistrement programmé commence, et combien de minutes après sa fin il continue d'enregistrer. Les enregistrements manuels ne sont pas concernés. Les téléchargements de rattrapage utilisent les mêmes minutes : la plage d'archive demandée au fournisseur est élargie d'autant chaque fois qu'il peut la fournir, et le téléchargement est relancé quand le fichier reçu est plus court que l'émission.
@@ -350,9 +361,11 @@ Enregistrements > Éteindre l'ordinateur à la fin des enregistrements éteint l
 
 Il ne se déclenche jamais tant que quelque chose enregistre encore ou attend dans le planning. Le moment venu, une fenêtre décompte 60 secondes ; le focus est sur Annuler l'extinction, donc Entrée ou Échap l'arrête, et Éteindre maintenant n'attend pas. L'option se désactive toute seule une fois utilisée ou annulée.
 
+Dans la fenêtre des listes de favoris, Exporter la liste de favoris... enregistre la liste sélectionnée dans un fichier (un fichier .aiptvfav), pour en garder une copie ou déplacer la liste vers un autre ordinateur. Importer la liste de favoris... lit un tel fichier, compare ses chaînes à vos listes de lecture et l’ajoute comme nouvelle liste ; les chaînes sans correspondance restent dans la liste, marquées comme manquantes, jusqu’à ce qu’elles soient de nouveau disponibles.
+
 ## Diffusion {#casting}
 
-La diffusion envoie une chaîne vers un téléviseur ou une enceinte de votre réseau : Chromecast et autres appareils Google Cast, enceintes AirPlay, rendereurs DLNA et UPnP, enceintes Sonos, lecteurs Roku et Kodi.
+La diffusion envoie une chaîne vers un téléviseur ou une enceinte de votre réseau : Chromecast et autres appareils Google Cast, rendereurs DLNA et UPnP, enceintes Sonos, lecteurs Roku et Kodi. AirPlay n’est pas pris en charge dans cette version. Pendant la diffusion, les positions enregistrées et le tampon local du direct ne sont pas utilisés, et la session compte comme une connexion chez les fournisseurs qui limitent les connexions.
 
 Fichier > Diffuser vers… analyse votre réseau et liste les appareils trouvés, chacun suivi de son type. Choisissez un appareil puis Connecter. Une fois connecté, la lecture d'une chaîne l'envoie vers l'appareil. Les enceintes, comme AirPlay et Sonos, diffusent le son de la chaîne. Choisir de nouveau Diffuser vers… déconnecte.
 
@@ -473,3 +486,5 @@ Questions, rapports de bogues et nouvelles des versions :
 Aide > À propos… montre la version en cours d'exécution et lie les deux. Quand vous signalez un problème, Aide > Copier le journal et les informations de débogage donne les détails nécessaires pour le retrouver.
 
 Si le navigateur ne s’ouvre pas, choisissez « Réessayer » ou « Copier le signalement » pour conserver le titre et la description.
+
+Aide > Signaler un problème demande un titre d’une ligne et une description de ce que vous avez fait, de ce qui s’est passé et de ce que vous attendiez, puis ouvre la page des problèmes dans votre navigateur avec les deux textes et la version du programme. Connectez-vous là et appuyez sur Créer pour l’envoyer ; la dernière étape est la vôtre, car la page a besoin de votre propre compte. Si le navigateur ne peut pas ouvrir le rapport, choisissez **Réessayer** ou **Copier le rapport** pour garder le titre et la description au lieu de les perdre.

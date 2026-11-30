@@ -182,6 +182,10 @@ Pokaż EPG..., w menu kanału, wypisuje audycje tego kanału od nadawanej teraz 
 
 W przypomnieniach o audycjach otwórz przegląd zmian w programie telewizyjnym. Porównaj wcześniejszą i nową godzinę i potwierdź zmianę. Jeśli powiadomienie zostało odroczone, możesz zachować odstęp względem nowej godziny rozpoczęcia lub przywrócić zwykłe wyprzedzenie. Zaznacz pole powiadomień, aby otrzymywać takie informacje po aktualizacji programu.
 
+### Przypisywanie przewodnika do kanału {#assign-programme-guide}
+
+Czasem przewodnik jest dopasowany do złego kanału albo do żadnego. Zaznacz kanał na żywo na liście kanałów, a potem wybierz Widok > Przypisz przewodnik programowy... Przeszukaj kanały przewodnika, wybierz ten, którego programy należą do tego kanału, i potwierdź. Wybór jest zapamiętywany i używany przy każdym wyszukiwaniu w przewodniku dla tego kanału. Wybierz „Użyj automatycznego dopasowania” w tym samym oknie, aby wrócić do dopasowania automatycznego.
+
 ## Powtórki {#catch-up}
 
 Kanały, które trzymają archiwum, pozwalają oglądać audycje już nadane. Takie kanały mają Powtórki w swoim menu na liście kanałów. Otwiera okno powtórek kanału, wypisujące jego dawne audycje z datą i godziną.
@@ -340,6 +344,13 @@ W menu kontekstowym zaplanowanych nagrań możesz wstrzymać regułę cykliczną
 
 W zaplanowanych nagraniach naciśnij Ctrl+F, aby filtrować według tytułu lub kanału. Możesz wyświetlić nadchodzące siedem dni, nagrania nieudane i częściowe lub wstrzymane reguły. Wyczyść wyszukiwanie i wybierz Wszystkie, aby wrócić do pełnej listy.
 
+W menu zaplanowanego nagrania są jeszcze cztery polecenia:
+
+- Pomiń to wystąpienie: przy powtarzającym się nagraniu pomija tylko następny termin. Program prosi o potwierdzenie, a potem podaje godzinę kolejnego nagrania. Sama reguła zostaje.
+- Powtarzaj w dni powszednie...: wybierz dni tygodnia, w które oczekujące nagranie się powtarza. Działa na jednym zaznaczonym nagraniu, które nie jest regułą serialu. Odznacz wszystkie dni, aby nagrać tylko raz.
+- Margines dla tego nagrania...: ustaw, ile minut przed i po programie trwa tylko to nagranie, od 0 do 180, zamiast ogólnego marginesu poniżej. Przy powtarzającym się nagraniu opcja „Zastosuj też do przyszłych wystąpień” przenosi ten sam margines na późniejsze nagrania.
+- Znajdź inną emisję...: szuka w przewodniku innych emisji tego samego programu w ciągu następnych 14 dni. Każdy wynik jest oznaczony jako ten sam odcinek, możliwa powtórka albo ta sama godzina w innym źródle, a wyniki kolidujące z innym nagraniem mówią o tym. Wybierz jeden i potwierdź, aby nagrać tę emisję zamiast tamtej. Pokazywanych jest tylko pierwszych 100 wyników.
+
 ### Margines nagrywania {#schedule-padding}
 
 Audycje rzadko zaczynają się i kończą dokładnie na czas. Nagrania > Margines nagrywania... ustawia, ile minut przed audycją zaczyna się zaplanowane nagranie i ile minut po jej końcu nagrywa dalej. Nagrania ręczne nie są dotknięte. Pobieranie powtórek używa tych samych minut: okno archiwum żądane od dostawcy jest o nie poszerzane, gdy tylko dostawca może je udostępnić, a pobieranie jest ponawiane, gdy plik okaże się krótszy niż program.
@@ -350,9 +361,11 @@ Nagrania > Wyłącz komputer po zakończeniu nagrań wyłącza komputer, gdy ka�
 
 Nigdy nie działa, gdy coś jeszcze nagrywa albo czeka w harmonogramie. Gdy przyjdzie czas, okno odlicza 60 sekund; focus jest na Anuluj wyłączanie, więc Enter albo Escape je zatrzymują, a Wyłącz teraz nie czeka. Opcja wyłącza się sama po jednym użyciu albo anulowaniu.
 
+W oknie list ulubionych polecenie Eksportuj listę ulubionych... zapisuje zaznaczoną listę do pliku (plik .aiptvfav), aby można było zachować kopię lub przenieść listę na inny komputer. Importuj listę ulubionych... odczytuje taki plik, dopasowuje jego kanały do twoich list odtwarzania i dodaje go jako nową listę; kanały bez dopasowania zostają na liście, oznaczone jako brakujące, dopóki nie będą znów dostępne.
+
 ## Przesyłanie {#casting}
 
-Przesyłanie wysyła kanał na telewizor albo głośnik w twojej sieci: Chromecast i inne urządzenia Google Cast, głośniki AirPlay, renderery DLNA i UPnP, głośniki Sonos, odtwarzacze Roku i Kodi.
+Przesyłanie wysyła kanał na telewizor albo głośnik w twojej sieci: Chromecast i inne urządzenia Google Cast, renderery DLNA i UPnP, głośniki Sonos, odtwarzacze Roku i Kodi. AirPlay nie jest obsługiwany w tej wersji. Podczas przesyłania zapisane pozycje i lokalny bufor na żywo nie są używane, a sesja liczy się jako jedno połączenie u dostawców ograniczających połączenia.
 
 Plik > Przesyłaj do... przeszukuje twoją sieć i wypisuje znalezione urządzenia, każde z jego rodzajem. Wybierz urządzenie i Połącz. Po połączeniu odtwarzanie kanału wysyła go na urządzenie. Głośniki, takie jak AirPlay i Sonos, odtwarzają dźwięk kanału. Ponowne wybranie Przesyłaj do... rozłącza.
 
@@ -473,3 +486,5 @@ Pytania, zgłoszenia błędów i nowości o wydaniach:
 Pomoc > O programie... pokazuje używaną wersję i linkuje obie. Przy zgłaszaniu problemu Pomoc > Kopiuj dziennik i informacje diagnostyczne daje szczegóły potrzebne do namierzenia go.
 
 Jeśli przeglądarka nie otworzy zgłoszenia, spróbuj ponownie lub skopiuj tytuł i opis przyciskiem „Kopiuj zgłoszenie”.
+
+Pomoc > Zgłoś problem prosi o jednowierszowy tytuł i opis tego, co zrobiłeś, co się stało i czego oczekiwałeś, a potem otwiera stronę problemów w przeglądarce z oboma tekstami i wersją programu. Zaloguj się tam i naciśnij Utwórz, aby wysłać; ostatni krok jest twój, bo strona wymaga twojego konta. Jeśli przeglądarka nie może otworzyć zgłoszenia, wybierz **Spróbuj ponownie** lub **Kopiuj zgłoszenie**, aby zachować tytuł i opis zamiast je stracić.

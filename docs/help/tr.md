@@ -181,6 +181,10 @@ Bir kanalın menüsündeki EPG'yi görüntüle..., o kanalın programlarını ya
 
 Program hatırlatmalarında rehber değişikliklerini inceleyerek eski ve yeni yayın saatlerini karşılaştırın ve istediğiniz değişikliği onaylayın. Ertelenmiş bir uyarının yeni başlangıç saatine göre erteleme süresini koruyabilir veya alışılmış ön bildirim süresine dönebilirsiniz. Rehber güncellemelerinden sonra haberdar olmak için bildirim kutusunu işaretleyin.
 
+### Bir kanala program kılavuzu atama {#assign-programme-guide}
+
+Bazen kılavuz yanlış kanalla eşleşir ya da hiç eşleşmez. Kanal listesinde canlı bir kanal seçin, sonra Görünüm > Program Kılavuzu Ata... seçeneğini seçin. Kılavuz kanalları arasında arama yapın, programları bu kanala ait olanı seçin ve onaylayın. Seçim hatırlanır ve o kanalın her kılavuz aramasında kullanılır. Otomatik eşleşmeye dönmek için aynı pencerede Otomatik Eşleşmeyi Kullan seçeneğini seçin.
+
 ## Geri izleme {#catch-up}
 
 Arşiv tutan kanallar, çoktan yayınlanmış programları izlemenizi sağlar. Bu kanalların kanal listesindeki menüsünde Geri izleme bulunur. Kanalın geri izleme penceresini açar; geçmiş programlarını tarih ve saatleriyle listeler.
@@ -339,6 +343,13 @@ Zamanlanmış kayıtların bağlam menüsünde yinelenen bir kayıt veya dizi ku
 
 Zamanlanmış Kayıtlar’da başlığa veya kanala göre filtrelemek için Ctrl+F tuşlarına basın. Gelecek yedi günü, başarısız ve kısmi kayıtları veya duraklatılan kuralları seçin. Tam liste için aramayı temizleyip Tümü’nü seçin.
 
+Zamanlanmış bir kaydın menüsünde dört komut daha vardır:
+
+- Bu Seferi Atla: yinelenen bir kayıtta yalnızca bir sonraki kaydı atlar. Program onay ister, sonra izleyen kaydın saatini söyler. Kuralın kendisi korunur.
+- Hafta İçi Günlerde Yinele...: bekleyen bir kaydın haftanın hangi günlerinde yineleneceğini seçin. Dizi kuralı olmayan seçili tek kayıtta çalışır. Yalnızca bir kez kaydetmek için tüm günleri temizleyin.
+- Bu Kayıt İçin Dolgu...: genel dolgu yerine yalnızca bu kaydın programdan kaç dakika önce ve sonra süreceğini 0 ile 180 arasında ayarlar. Yinelenen bir kayıtta "Gelecek seferlere de uygula", aynı dolguyu sonraki kayıtlara taşır.
+- Başka Bir Yayın Bul...: sonraki 14 gün içinde aynı programın başka yayınlarını kılavuzda arar. Her sonuç aynı bölüm, olası tekrar ya da farklı kaynakta aynı saat olarak işaretlenir; başka bir kayıtla çakışacak sonuçlar bunu söyler. Birini seçip onaylayarak yerine o yayını kaydedin. Yalnızca ilk 100 sonuç gösterilir.
+
 ### Zamanlama payı {#schedule-padding}
 
 Programlar nadiren tam zamanında başlar ve biter. Kayıtlar > Zamanlama payı..., zamanlanmış bir kaydın bir programdan kaç dakika önce başlayacağını ve bitiminden kaç dakika sonra kaydetmeye devam edeceğini ayarlar. Elle yapılan kayıtlar etkilenmez. Geri izleme indirmeleri de aynı dakikaları kullanır: sağlayıcı sunabildiği sürece sağlayıcıdan istenen arşiv aralığı bu dakikalar kadar genişletilir ve dosya programdan kısa gelirse indirme yeniden denenir.
@@ -349,9 +360,11 @@ Kayıtlar > Kayıtlar bittiğinde bilgisayarı kapat, her süren ve zamanlanmı�
 
 Hâlâ bir şey kaydediyorken ya da programda beklerken hiçbir zaman devreye girmez. Zamanı gelince bir pencere 60 saniye geriye sayar; odak Kapatmayı iptal et üzerindedir, Enter ya da Escape onu durdurur, Şimdi kapat beklemez. Seçenek, bir kez kullanıldıktan ya da iptal edildikten sonra kendiliğinden kapanır.
 
+Favori Listeleri penceresinde Favori Listesini Dışa Aktar..., seçili listeyi bir dosyaya (.aiptvfav dosyası) kaydeder; böylece bir kopyasını saklayabilir ya da listeyi başka bir bilgisayara taşıyabilirsiniz. Favori Listesini İçe Aktar... böyle bir dosyayı okur, kanallarını çalma listelerinizle eşleştirir ve yeni bir liste olarak ekler; hiçbir şeyle eşleşmeyen kanallar, yeniden kullanılabilir olana dek eksik olarak işaretlenmiş biçimde listede kalır.
+
 ## Yayınlama {#casting}
 
-Yayınlama, bir kanalı ağınızda bir TV'ye ya da hoparlöre gönderir: Chromecast ve diğer Google Cast cihazları, AirPlay hoparlörleri, DLNA ve UPnP işleyicileri, Sonos hoparlörleri, Roku oynatıcıları ve Kodi.
+Yayınlama, bir kanalı ağınızdaki bir TV'ye ya da hoparlöre gönderir: Chromecast ve diğer Google Cast cihazları, DLNA ve UPnP işleyicileri, Sonos hoparlörleri, Roku oynatıcıları ve Kodi. AirPlay bu sürümde desteklenmez. Yayın sırasında kayıtlı konumlar ve yerel canlı arabellek kullanılmaz ve oturum, bağlantıları sınırlayan sağlayıcılarda bir bağlantı olarak sayılır.
 
 Dosya > Şuraya yayınla... ağınızı tarar ve bulduğu cihazları, her birinin ardından türüyle listeler. Bir cihaz ve Bağlan'ı seçin. Bağlandıktan sonra bir kanal oynatmak onu cihaza gönderir. AirPlay ve Sonos gibi hoparlörler kanalın sesini çalar. Yeniden Şuraya yayınla... seçmek bağlantıyı keser.
 
@@ -472,3 +485,5 @@ Sorular, hata raporları ve sürüm haberleri:
 Yardım > Hakkında..., kullandığınız sürümü gösterir ve ikisine de bağlantı verir. Sorun bildirirken Yardım > Günlüğü ve hata ayıklama bilgilerini kopyala, izlenmesi için gereken ayrıntıları verir.
 
 Tarayıcı bildirimi açamazsa yeniden deneyebilir veya bildirimi kopyalayarak başlığı ve açıklamayı saklayabilirsiniz.
+
+Yardım > Sorun Bildir, tek satırlık bir başlık ve ne yaptığınızı, ne olduğunu ve ne beklediğinizi anlatan bir açıklama ister; sonra tarayıcınızda sorun sayfasını her iki metin ve program sürümüyle açar. Orada oturum açın ve göndermek için Oluştur'a basın; son adım sizindir çünkü sayfa kendi hesabınızı gerektirir. Tarayıcı raporu açamazsa, başlık ve açıklamayı kaybetmek yerine **Yeniden Dene** ya da **Raporu Kopyala** seçeneğini seçin.

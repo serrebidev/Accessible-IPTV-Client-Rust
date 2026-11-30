@@ -218,6 +218,10 @@ Az **Értesítések műsorkezdés előtt** ablakban az **Időpontváltozások á
 
 A program alapértelmezés szerint az eredetileg megadott számú perccel az új kezdési időpont előtt értesíti. Ha korábban elhalasztotta a jelzést, választhat, hogy annak időpontja is annyival tolódjon el, amennyivel a műsor kezdete, vagy visszaálljon az eredeti értesítési beállítás. A **Jelzés a műsorújság frissítése után, ha megváltozott egy értesítésre kijelölt műsor adásideje** jelölőnégyzettel külön figyelmeztetést is kérhet. Az értesítés időpontja ekkor is csak jóváhagyás után módosul.
 
+### Műsorújság hozzárendelése egy csatornához {#assign-programme-guide}
+
+Előfordul, hogy az útmutató rossz csatornához illeszkedik, vagy egyáltalán nem illeszkedik. Jelöljön ki egy élő csatornát a csatornalistában, majd válassza a Nézet > Műsorújság hozzárendelése... lehetőséget. Keressen az útmutató csatornái között, válassza ki azt, amelynek műsorai ehhez a csatornához tartoznak, és erősítse meg. A választás megjegyzésre kerül, és az adott csatorna minden útmutató-keresésénél ezt használja. Az automatikus illesztéshez való visszatéréshez válassza ugyanabban az ablakban az Automatikus illesztés használatát.
+
 ## Műsorarchívum {#catch-up}
 
 Az archívumot biztosító csatornákon a korábban sugárzott műsorok utólag is megtekinthetők. Az ilyen csatornák helyi menüjéből megnyitható Műsorarchívum ablak dátummal és időponttal együtt sorolja fel a korábbi műsorokat.
@@ -412,6 +416,13 @@ A **Kijelölt felvételek időpontjainak exportálása naptárba…** paranccsal
 
 Az **Ütemezett felvételek** ablakban a Ctrl+F billentyűkombinációval léphet a **Szűrés cím vagy csatorna szerint** mezőre. Az **Ütemezett felvételek nézete** választómezővel tovább szűkítheti a listát. A **Következő 7 nap** nézet a következő hét napban indításra váró felvételeket sorolja fel, a szüneteltetés miatt kimaradó alkalmak nélkül. A **Sikertelen, elmaradt és részleges** nézetben az e három állapot valamelyikével jelölt tételek jelennek meg. A **Szüneteltetésre beállított felvételi szabályok** nézetben azokat az ütemezett felvételeket és sorozatfelvételi szabályokat tekintheti meg, amelyekhez jelenleg érvényes vagy később kezdődő szüneteltetési időszak tartozik. A teljes lista megjelenítéséhez törölje a keresőkifejezést, és válassza az **Összes** nézetet.
 
+A tervezett felvételek menüjében további négy parancs található:
+
+- Ezen alkalom kihagyása: ismétlődő felvételnél csak a következő alkalmat hagyja ki. A program megerősítést kér, majd közli a következő felvétel időpontját. Maga a szabály megmarad.
+- Ismétlés a hét napjain...: válassza ki, a hét mely napjain ismétlődjön egy függőben lévő felvétel. Egy kijelölt, nem sorozatszabály felvételen működik. Törölje az összes napot, ha csak egyszer szeretne rögzíteni.
+- Kitöltés ehhez a felvételhez...: állítsa be, hogy csak ez a felvétel hány perccel a műsor előtt és után tartson, 0 és 180 között, az alábbi általános kitöltés helyett. Ismétlődő felvételnél a „Alkalmazás a jövőbeli alkalmakra is” ugyanazt a kitöltést viszi át a későbbi felvételekre.
+- Másik adás keresése...: megkeresi az útmutatóban ugyanazon műsor további adásait a következő 14 napban. Minden találat ugyanazon epizódként, lehetséges ismétlésként vagy másik forráson azonos időként van megjelölve, és azok a találatok, amelyek ütköznének egy másik felvétellel, ezt jelzik. Válasszon egyet, és erősítse meg, hogy helyette azt az adást rögzítse. Csak az első 100 találat jelenik meg.
+
 ### Ütemezési ráhagyás {#schedule-padding}
 
 A műsorok a gyakorlatban nem mindig pontosan a meghirdetett időben kezdődnek vagy fejeződnek be. A Felvételek > Ütemezési ráhagyás… beállítással megadhatja, hány perccel a műsor kezdete előtt induljon el az ütemezett felvétel, illetve a tervezett befejezés után mennyi ideig folytatódjon. A kézzel indított rögzítéseket ez a beállítás nem érinti. Az archív műsorok letöltésekor ugyanez a ráhagyás érvényesül: ha a szolgáltató ezt lehetővé teszi, a program a megadott percekkel kibővíti a lekért időszakot, és ismét megkísérli a letöltést, ha az elkészült fájl rövidebb a műsor várható időtartamánál.
@@ -430,9 +441,11 @@ A **Felvételek > Felvételi értesítések…** ablakban megadhatja, hogyan tá
 
 Ha egy helyi felvételből külön fájlba szeretne menteni egy részletet, előbb jelöljön meg legalább egy pontot a felvétel eleje és vége között a **Könyvjelző hozzáadása…** paranccsal. Ezután válassza a **Lejátszás > Felvételrészlet mentése…** parancsot. A meglévő könyvjelzők, valamint a felvétel kezdete és vége közül választhatja ki a részlet kezdő- és végpontját. A program a háttérben új MKV-fájlt készít: az első videósávot, ha van ilyen, H.264-kódolással, az összes hangsávot pedig AAC-kódolással menti. Az újrakódolás veszteséges. A feliratok és a fejezetek nem kerülnek bele az új fájlba. Az eredeti felvétel változatlan marad, és a program nem ír felül meglévő célfájlt. Ha a mentés közben leállítja a lejátszást, másik felvételre vált vagy bezárja a lejátszót, a művelet megszakad.
 
+A Kedvenc listák ablakban a Kedvenc lista exportálása... a kijelölt listát fájlba menti (.aiptvfav fájlba), így másolatot tarthat, vagy átviheti a listát egy másik számítógépre. A Kedvenc lista importálása... beolvas egy ilyen fájlt, a csatornáit összeveti a lejátszási listáival, és új listaként adja hozzá; azok a csatornák, amelyek semmivel sem egyeznek, hiányzóként megjelölve a listában maradnak, amíg újra elérhetővé nem válnak.
+
 ## Átküldés {#casting}
 
-Az átküldéssel a helyi hálózaton található televízión, hangszórón vagy más lejátszóeszközön folytathatja egy csatorna lejátszását. A támogatott eszközök közé tartoznak a Chromecast- és más Google Cast-eszközök, az AirPlay-hangszórók, a DLNA- és UPnP-megjelenítők, a Sonos-hangszórók, a Roku-lejátszók, valamint a Kodi.
+Az átküldéssel a helyi hálózaton található televízión, hangszórón vagy más lejátszóeszközön folytathatja egy csatorna lejátszását. A támogatott eszközök közé tartoznak a Chromecast- és más Google Cast-eszközök, a DLNA- és UPnP-megjelenítők, a Sonos-hangszórók, a Roku-lejátszók, valamint a Kodi. Az AirPlay ebben a verzióban nem támogatott. Átküldés közben a mentett pozíciók és a helyi élő puffer nem használhatók, és a munkamenet a kapcsolatokat korlátozó szolgáltatóknál egy kapcsolatnak számít.
 
 A Fájl > Átküldés ide… parancs megkeresi a hálózaton elérhető eszközöket, majd típusukkal együtt felsorolja őket. Jelölje ki a kívánt eszközt, és válassza a Kapcsolódás parancsot. Sikeres kapcsolódás után a csatorna lejátszása a kiválasztott készüléken folytatódik. A hangszórók – például az AirPlay- és Sonos-eszközök – csak a csatorna hangját játsszák le. A kapcsolat megszakításához válassza ismét a Fájl > Átküldés ide… parancsot.
 
@@ -553,3 +566,5 @@ Kérdésekhez, hibajelentésekhez és a kiadásokkal kapcsolatos hírekhez az al
 A Súgó > Névjegy… megjeleníti az éppen használt verziót, és hivatkozásokat tartalmaz mind a Telegram-csoporthoz, mind a GitHub-oldalhoz. Hibajelentés készítésekor a Súgó > Napló- és hibakeresési adatok másolása paranccsal a kivizsgáláshoz szükséges technikai adatokat is a vágólapra helyezheti.
 
 Ha a hibabejelentő űrlap nem nyílik meg a böngészőben, válassza az **Újrapróbálkozás** gombot. A **Bejelentés másolása** gomb a beírt címet és leírást egyaránt a vágólapra helyezi.
+
+A Súgó > Hibajelentés egysoros címet és annak leírását kéri, hogy mit tett, mi történt, és mit várt, majd megnyitja a hibabejelentő oldalt a böngészőjében mindkét szöveggel és a program verziójával kitöltve. Jelentkezzen be ott, és nyomja meg a Létrehozás gombot a küldéshez; az utolsó lépés az Öné, mert az oldalhoz a saját fiókjára van szükség. Ha a böngésző nem tudja megnyitni a jelentést, válassza az **Újrapróbálás** vagy a **Jelentés másolása** lehetőséget, hogy a cím és a leírás ne vesszen el.

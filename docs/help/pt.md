@@ -182,6 +182,10 @@ Exibir EPG…, no menu de um canal, lista os programas daquele canal do que est�
 
 Nos lembretes de programas, consulte as alterações do guia para comparar os horários antigo e novo. Confirme a mudança desejada. Se adiou o alerta, você pode manter o adiamento em relação ao novo início ou usar a antecedência habitual. Marque a opção de notificação para receber avisos após as atualizações do guia.
 
+### Atribuir um guia a um canal {#assign-programme-guide}
+
+Às vezes o guia é associado ao canal errado, ou a nenhum. Selecione um canal ao vivo na lista de canais e depois escolha Ver > Atribuir guia de programas... Pesquise os canais do guia, escolha aquele cujos programas pertencem a este canal e confirme. A escolha é memorizada e usada em cada procura no guia desse canal. Escolha Usar correspondência automática na mesma janela para voltar à correspondência automática.
+
 ## Replay {#catch-up}
 
 Canais que guardam um arquivo permitem assistir programas que já foram transmitidos. Esses canais têm Replay no menu deles na lista de canais. Ele abre a janela de replay do canal, listando os programas passados com data e hora.
@@ -340,6 +344,13 @@ No menu de contexto das gravações agendadas, você pode pausar uma regra recor
 
 Em Gravações agendadas, prima Ctrl+F para filtrar por título ou canal. Pode mostrar os próximos sete dias, as gravações falhadas e parciais ou as regras suspensas. Limpe a pesquisa e escolha Tudo para voltar à lista completa.
 
+Há mais quatro comandos no menu de uma gravação agendada:
+
+- Ignorar esta exibição: numa gravação repetida, ignora apenas a próxima vez em que gravaria. O programa pede confirmação e depois indica a hora da gravação seguinte. A regra em si é mantida.
+- Repetir em dias úteis...: escolha os dias da semana em que uma gravação pendente se repete. Funciona numa gravação selecionada que não seja uma regra de série. Desmarque todos os dias para gravar apenas uma vez.
+- Margem para esta gravação...: defina quantos minutos antes e depois do programa dura apenas esta gravação, de 0 a 180, em vez da margem geral abaixo. Numa gravação repetida, «Aplicar também a exibições futuras» leva a mesma margem às gravações posteriores.
+- Encontrar outra exibição...: procura no guia outras exibições do mesmo programa nos próximos 14 dias. Cada resultado é marcado como o mesmo episódio, uma possível reprise ou o mesmo horário noutra fonte, e os resultados que entrariam em conflito com outra gravação dizem isso. Escolha um e confirme para gravar essa exibição em vez da outra. Só são mostrados os primeiros 100 resultados.
+
 ### Margem de agendamento {#schedule-padding}
 
 Programas raramente começam e terminam exatamente no horário. Gravações > Margem de agendamento… define quantos minutos antes de um programa uma gravação agendada começa, e quantos minutos depois do fim dela ela continua gravando. As gravações manuais não são afetadas. Os downloads de replay usam os mesmos minutos: a janela de arquivo pedida ao provedor é ampliada com eles sempre que o provedor puder atendê-la, e o download é repetido quando o arquivo chega mais curto que o programa.
@@ -350,9 +361,11 @@ Gravações > Desligar o computador quando as gravações terminarem desliga o c
 
 Nunca entra em ação enquanto algo ainda grava ou espera na agenda. Chegada a hora, uma janela faz contagem regressiva de 60 segundos; o foco está em Cancelar desligamento, então Enter ou Escape a para, e Desligar agora não espera. A opção se desliga sozinha depois de usada ou cancelada.
 
+Na janela de listas de favoritos, Exportar lista de favoritos... guarda a lista selecionada num ficheiro (um ficheiro .aiptvfav), para poder manter uma cópia ou mover a lista para outro computador. Importar lista de favoritos... lê um ficheiro desses, compara os seus canais com as suas listas de reprodução e adiciona-o como uma nova lista; os canais sem correspondência ficam na lista, marcados como em falta, até voltarem a estar disponíveis.
+
 ## Transmissão {#casting}
 
-A transmissão envia um canal para uma TV ou caixa de som da sua rede: Chromecast e outros dispositivos Google Cast, caixas de som AirPlay, renderizadores DLNA e UPnP, caixas de som Sonos, reprodutores Roku e Kodi.
+A transmissão envia um canal para uma TV ou caixa de som da sua rede: Chromecast e outros dispositivos Google Cast, renderizadores DLNA e UPnP, caixas de som Sonos, reprodutores Roku e Kodi. O AirPlay não é suportado nesta versão. Durante a transmissão, as posições guardadas e o buffer local em direto não são usados, e a sessão conta como uma ligação junto de fornecedores que limitam as ligações.
 
 Arquivo > Transmitir para… procura na sua rede e lista os dispositivos encontrados, cada um seguido do seu tipo. Escolha um dispositivo e Conectar. Uma vez conectado, reproduzir um canal o envia ao dispositivo. As caixas de som, como AirPlay e Sonos, tocam o som do canal. Escolher de novo Transmitir para… desconecta.
 
@@ -473,3 +486,5 @@ Perguntas, relatórios de erro e notícias de versões:
 Ajuda > Sobre… mostra a versão em uso e linka ambos. Ao relatar um problema, Ajuda > Copiar registo e informações de depuração dá os detalhes necessários para rastreá-lo.
 
 Se o navegador não abrir o relato, tente novamente ou use a opção de copiar o relato para preservar o título e a descrição.
+
+Ajuda > Reportar um problema pede um título de uma linha e uma descrição do que fez, do que aconteceu e do que esperava, e depois abre a página de problemas no seu navegador com ambos os textos e a versão do programa. Inicie sessão lá e prima Criar para enviar; o último passo é seu porque a página precisa da sua própria conta. Se o navegador não conseguir abrir o relatório, escolha **Tentar novamente** ou **Copiar relatório** para manter o título e a descrição em vez de os perder.

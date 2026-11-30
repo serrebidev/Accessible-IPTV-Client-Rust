@@ -213,6 +213,10 @@ View EPG, on a channel's menu, lists that channel's programmes from the one on a
 - The Applications key or Shift+F10 on a programme offers Schedule Recording.
 - Escape closes the window.
 
+### Assigning a guide to a channel {#assign-programme-guide}
+
+Sometimes the guide is matched to the wrong channel, or not matched at all. Select a live channel in the channel list, then choose View > Assign Programme Guide... Search the guide channels, choose the one whose programmes belong to this channel, and confirm. The choice is remembered and used for every guide lookup for that channel. Choose Use Automatic Matching in the same window to go back to the automatic match.
+
 ## Catch-up {#catch-up}
 
 Channels that keep an archive let you watch programmes that have already been broadcast. Such channels have Catch-up on their menu in the channel list. It opens the catch-up window for the channel, listing its past programmes with their dates and times.
@@ -395,6 +399,13 @@ In Scheduled Recordings, open an item’s context menu and choose **Pause Record
 
 In Scheduled Recordings, press Ctrl+F to filter by title or channel. Use the view selector to show the next seven days, failures and partial recordings, or paused rules. To see everything again, clear the search and choose All.
 
+Four more commands are on a scheduled recording's menu:
+
+- Skip This Occurrence: for a repeating recording, skip just the next time it would record. The program asks you to confirm, then tells you the time of the following recording. The rule itself is kept.
+- Repeat on Weekdays...: choose the days of the week a pending recording repeats on. It works on one selected recording that is not a series rule. Clear every day to make it record only once.
+- Padding for This Recording...: set how many minutes before and after the programme this recording alone runs, from 0 to 180, instead of the general Schedule Padding below. On a repeating recording, "Apply to future occurrences too" carries the same padding to the later recordings.
+- Find Another Airing...: search the guide for other showings of the same programme over the next 14 days. Each result is marked as the same episode, a possible repeat, or the same time on a different source, and results that would clash with another recording say so. Choose one and confirm to record that airing instead. Only the first 100 results are shown.
+
 ### Schedule padding {#schedule-padding}
 
 Programmes rarely start and end exactly on time. Recordings > Schedule Padding sets how many minutes before a programme a scheduled recording starts, and how many minutes after it ends it keeps recording. Manual recordings are not affected. Catch-up downloads use the same minutes: the archive window requested from the provider is widened by them whenever the provider can serve it, and the download is retried when the file arrives shorter than the programme.
@@ -413,9 +424,11 @@ In a named favourite list, select an unavailable channel and choose Relink Missi
 
 - View > Favourite Lists manages up to 50 named lists of 2000 channels each, separate from the original favourites. Select a channel before opening the dialog to add it. Move Up/Down or Ctrl+Up/Down changes order. Missing channels remain listed and cannot play until available again.
 
+In the Favourite Lists window, Export Favourite List... saves the selected list to a file (an .aiptvfav file), so you can keep a copy or move the list to another computer. Import Favourite List... reads such a file, matches its channels against your playlists and adds it as a new list; channels that match nothing stay in the list, marked as missing, until they are available again.
+
 ## Casting {#casting}
 
-Casting sends a channel to a TV or speaker on your network: DLNA and UPnP renderers, Sonos speakers and Roku players. Chromecast and AirPlay are not supported in this build.
+Casting sends a channel to a TV or speaker on your network: Chromecast and other Google Cast devices, DLNA and UPnP renderers, Sonos speakers, Roku players and Kodi. AirPlay is not supported in this build. While casting, saved positions and the local live buffer are not used, and the session counts as one connection against providers that limit connections.
 
 File > Cast To searches your network and lists the devices it finds, each followed by its type. Choose a device and Connect. Once connected, playing a channel sends it to the device. Sonos speakers play the channel's sound. Choose Cast To again to disconnect.
 
@@ -541,4 +554,4 @@ Questions, bug reports and release news:
 
 Help > About shows the version you are running and links to both. When you report a problem, Help > Copy Log and Debug Information gives the details needed to track it down.
 
-If the browser cannot open an issue report, choose **Try Again** or **Copy Report** to keep the title and description.
+Help > Report an issue asks for a one-line title and a description of what you did, what happened and what you expected, then opens the issue page in your browser with both filled in and the program's version added. Sign in there and press Create to send it; the last step is yours because the page needs your own account. If the browser cannot open the report, choose **Try Again** or **Copy Report** to keep the title and description instead of losing them.

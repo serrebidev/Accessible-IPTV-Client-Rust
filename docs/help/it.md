@@ -182,6 +182,10 @@ Visualizza EPG…, nel menu di un canale, elenca le trasmissioni di quel canale 
 
 Nei promemoria dei programmi, consultare le modifiche alla guida per confrontare l’orario precedente con quello nuovo e confermare il cambiamento. Per un avviso rinviato è possibile mantenere il rinvio rispetto al nuovo inizio o ripristinare il consueto anticipo. Selezionare la casella di notifica per ricevere avvisi dopo gli aggiornamenti della guida.
 
+### Assegnare una guida a un canale {#assign-programme-guide}
+
+A volte la guida viene abbinata al canale sbagliato, o a nessuno. Seleziona un canale in diretta nell'elenco dei canali, poi scegli Visualizza > Assegna guida programmi... Cerca tra i canali della guida, scegli quello i cui programmi appartengono a questo canale e conferma. La scelta viene ricordata e usata per ogni ricerca nella guida di quel canale. Scegli Usa corrispondenza automatica nella stessa finestra per tornare alla corrispondenza automatica.
+
 ## Replay {#catch-up}
 
 I canali che tengono un archivio permettono di guardare trasmissioni già andate in onda. Questi canali hanno Replay nel loro menu nell'elenco dei canali. Apre la finestra di replay del canale, che elenca le trasmissioni passate con data e ora.
@@ -340,6 +344,13 @@ Nel menu contestuale delle registrazioni programmate è possibile sospendere una
 
 Nelle registrazioni programmate, Ctrl+F filtra per titolo o canale. Scegliere tra i prossimi sette giorni, le registrazioni non riuscite o parziali e le regole sospese. Cancellare la ricerca e scegliere Tutto per mostrare l’elenco completo.
 
+Nel menu di una registrazione programmata ci sono altri quattro comandi:
+
+- Salta questa trasmissione: per una registrazione ripetuta, salta solo la prossima volta in cui registrerebbe. Il programma chiede conferma, poi indica l'ora della registrazione successiva. La regola stessa viene mantenuta.
+- Ripeti nei giorni feriali...: scegli i giorni della settimana in cui una registrazione in attesa si ripete. Funziona su una registrazione selezionata che non sia una regola di serie. Deseleziona tutti i giorni per registrare una sola volta.
+- Margine per questa registrazione...: imposta di quanti minuti prima e dopo il programma dura solo questa registrazione, da 0 a 180, invece del margine generale qui sotto. In una registrazione ripetuta, «Applica anche alle trasmissioni future» porta lo stesso margine alle registrazioni successive.
+- Trova un'altra trasmissione...: cerca nella guida altre trasmissioni dello stesso programma nei prossimi 14 giorni. Ogni risultato è segnato come stesso episodio, possibile replica o stessa ora su un'altra fonte, e i risultati in conflitto con un'altra registrazione lo indicano. Scegline uno e conferma per registrare quella trasmissione al suo posto. Vengono mostrati solo i primi 100 risultati.
+
 ### Margine di programmazione {#schedule-padding}
 
 Le trasmissioni raramente iniziano e finiscono esattamente in orario. Registrazioni > Margine di programmazione… fissa quanti minuti prima di una trasmissione parte una registrazione programmata, e quanti minuti dopo la sua fine continua a registrare. Le registrazioni manuali non sono toccate. I download dei replay usano gli stessi minuti: la finestra d'archivio richiesta al provider viene allargata di tanto ogni volta che il provider può fornirla, e il download viene ritentato quando il file arriva più corto del programma.
@@ -350,9 +361,11 @@ Registrazioni > Spegni il computer al termine delle registrazioni spegne il comp
 
 Non scatta mai mentre qualcosa sta ancora registrando o aspetta in coda. Arrivato il momento, una finestra conter alla rovescia 60 secondi; il focus è su Annulla spegnimento, così Invio o Escape la fermano, e Spegni ora non aspetta. L'opzione si spegne da sola una volta usata o annullata.
 
+Nella finestra degli elenchi di preferiti, Esporta elenco preferiti... salva l'elenco selezionato in un file (un file .aiptvfav), così puoi conservarne una copia o spostare l'elenco su un altro computer. Importa elenco preferiti... legge un file del genere, confronta i suoi canali con le tue playlist e lo aggiunge come nuovo elenco; i canali senza corrispondenza restano nell'elenco, segnati come mancanti, finché non tornano disponibili.
+
 ## Trasmissione {#casting}
 
-La trasmissione manda un canale a una TV o un altoparlante della propria rete: Chromecast e altri dispositivi Google Cast, altoparlanti AirPlay, renderer DLNA e UPnP, altoparlanti Sonos, lettori Roku e Kodi.
+La trasmissione manda un canale a una TV o un altoparlante della propria rete: Chromecast e altri dispositivi Google Cast, renderer DLNA e UPnP, altoparlanti Sonos, lettori Roku e Kodi. AirPlay non è supportato in questa versione. Durante la trasmissione non vengono usate le posizioni salvate né il buffer locale in diretta, e la sessione conta come una connessione per i fornitori che limitano le connessioni.
 
 File > Trasmetti a… esplora la rete ed elenca i dispositivi trovati, ciascuno seguito dal suo tipo. Scegliere un dispositivo e Connetti. Una volta connesso, riprodurre un canale lo manda al dispositivo. Gli altoparlanti, come AirPlay e Sonos, riproducono l'audio del canale. Scegliere di nuovo Trasmetti a… disconnette.
 
@@ -473,3 +486,5 @@ Domande, segnalazioni di errori e notizie delle versioni:
 Aiuto > Informazioni… mostra la versione in uso e collega entrambi. Quando si segnala un problema, Aiuto > Copia registro e informazioni di debug dà i dettagli necessari per trovarlo.
 
 Se il browser non apre la segnalazione, riprovare o scegliere «Copia segnalazione» per copiare il titolo e la descrizione.
+
+Aiuto > Segnala un problema chiede un titolo di una riga e una descrizione di cosa hai fatto, cosa è successo e cosa ti aspettavi, poi apre la pagina dei problemi nel browser con entrambi i testi e la versione del programma. Accedi lì e premi Crea per inviarla; l'ultimo passaggio è tuo perché la pagina richiede il tuo account. Se il browser non riesce ad aprire la segnalazione, scegli **Riprova** o **Copia segnalazione** per conservare titolo e descrizione invece di perderli.

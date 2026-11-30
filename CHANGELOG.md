@@ -5,6 +5,12 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.45
+
+- The user guide catches up with the program. It now documents Skip This Occurrence, Repeat on Weekdays, Padding for This Recording and Find Another Airing in Scheduled Recordings; View > Assign Programme Guide; exporting and importing favourite lists; and Help > Report an issue. Review Guide Changes, Pause Recording Rule, Export Selected Recordings to Calendar, Recording Conflicts and Recording Problem Times were already covered and are unchanged.
+- The casting section no longer claims Chromecast is not supported: Chromecast casting has worked since 0.4.18. The guide now lists Chromecast and other Google Cast devices, DLNA and UPnP renderers, Sonos speakers, Roku players and Kodi, and notes that AirPlay is the unsupported one.
+- All 14 guide languages carry the new sections.
+
 ## 0.4.44
 
 Guide, recording and playback fixes from the Python client:

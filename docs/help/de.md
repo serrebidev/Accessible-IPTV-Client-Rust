@@ -182,6 +182,10 @@ EPG anzeigen…, im Menü eines Senders, listet die Sendungen dieses Senders von
 
 Unter Programmerinnerungen lassen sich mit „Programmänderungen prüfen“ alte und neue Sendezeiten vergleichen. Bestätigen Sie die gewünschte Änderung. Bei einer verschobenen Erinnerung können Sie deren Abstand zum neuen Beginn beibehalten oder die übliche Vorlaufzeit verwenden. Das Kontrollkästchen aktiviert Hinweise nach Programmaktualisierungen.
 
+### Einer Sendung einen Programmführer zuweisen {#assign-programme-guide}
+
+Manchmal wird der Programmführer dem falschen Sender zugeordnet oder gar nicht. Wählen Sie einen Live-Sender in der Senderliste und dann Ansicht > Programmführer zuweisen... Suchen Sie unter den Führersendern, wählen Sie den, dessen Sendungen zu diesem Sender gehören, und bestätigen Sie. Die Wahl wird gespeichert und für jede Führersuche dieses Senders verwendet. Wählen Sie im selben Fenster „Automatische Zuordnung verwenden“, um zur automatischen Zuordnung zurückzukehren.
+
 ## Nachholen {#catch-up}
 
 Sender, die ein Archiv führen, lassen Sie Sendungen ansehen, die schon gelaufen sind. Solche Sender haben Nachholen in ihrem Menü in der Senderliste. Es öffnet das Nachholen-Fenster des Senders, das seine vergangenen Sendungen mit Datum und Uhrzeit auflistet.
@@ -340,6 +344,13 @@ Im Kontextmenü der geplanten Aufnahmen können Sie eine Aufnahme- oder Serienre
 
 Drücken Sie in Geplante Aufnahmen Strg+F, um nach Titel oder Sender zu filtern. Wählen Sie in der Ansicht entweder die nächsten sieben Tage, fehlgeschlagene und unvollständige Aufnahmen oder pausierte Regeln. Löschen Sie den Suchtext und wählen Sie Alle, um alles anzuzeigen.
 
+Vier weitere Befehle stehen im Menü einer geplanten Aufnahme:
+
+- Diese Aufnahme auslassen: Bei einer wiederkehrenden Aufnahme wird nur der nächste Termin übersprungen. Das Programm fragt nach, dann nennt es die Zeit der folgenden Aufnahme. Die Regel selbst bleibt bestehen.
+- An Wochentagen wiederholen...: Wählen Sie die Wochentage, an denen eine ausstehende Aufnahme wiederholt wird. Das gilt für eine ausgewählte Aufnahme, die keine Serienregel ist. Löschen Sie alle Tage, damit nur einmal aufgenommen wird.
+- Polsterung für diese Aufnahme...: Legen Sie fest, wie viele Minuten vor und nach der Sendung nur diese Aufnahme läuft, von 0 bis 180, statt der allgemeinen Polsterung weiter unten. Bei einer wiederkehrenden Aufnahme übernimmt „Auch für künftige Termine übernehmen“ dieselbe Polsterung für die späteren Aufnahmen.
+- Andere Ausstrahlung suchen...: Sucht im Programmführer nach weiteren Ausstrahlungen derselben Sendung in den nächsten 14 Tagen. Jedes Ergebnis ist als dieselbe Folge, mögliche Wiederholung oder gleiche Zeit auf einer anderen Quelle markiert, und Ergebnisse, die mit einer anderen Aufnahme kollidieren, sagen das. Wählen Sie eines und bestätigen Sie, um stattdessen diese Ausstrahlung aufzunehmen. Nur die ersten 100 Ergebnisse werden gezeigt.
+
 ### Zeitpuffer für Aufnahmen {#schedule-padding}
 
 Sendungen beginnen und enden selten genau auf die Minute. Aufnahmen > Zeitpuffer für Aufnahmen… legt fest, wie viele Minuten vor einer Sendung eine geplante Aufnahme beginnt und wie viele Minuten nach ihrem Ende sie weiterläuft. Manuelle Aufnahmen sind nicht betroffen. Nachholen-Downloads verwenden dieselben Minuten: Das beim Anbieter angeforderte Archivfenster wird um sie erweitert, wann immer der Anbieter es liefern kann, und der Download wird wiederholt, wenn die Datei kürzer als die Sendung ankommt.
@@ -350,9 +361,11 @@ Aufnahmen > Computer herunterfahren, wenn die Aufnahmen fertig sind schaltet den
 
 Es greift nie, während noch etwas aufgenommen wird oder wartet. Ist es so weit, zählt ein Fenster 60 Sekunden herunter; der Fokus liegt auf Herunterfahren abbrechen, also stoppen Enter oder Escape es, und Jetzt herunterfahren wartet nicht. Die Option schaltet sich nach einmaliger Benutzung oder einem Abbruch selbst aus.
 
+Im Fenster der Favoritenlisten speichert „Favoritenliste exportieren...“ die ausgewählte Liste in eine Datei (eine .aiptvfav-Datei), damit Sie eine Kopie behalten oder die Liste auf einen anderen Computer übertragen können. „Favoritenliste importieren...“ liest eine solche Datei, gleicht ihre Sender mit Ihren Playlists ab und fügt sie als neue Liste hinzu; Sender ohne Treffer bleiben als fehlend markiert in der Liste, bis sie wieder verfügbar sind.
+
 ## Übertragen {#casting}
 
-Übertragen schickt einen Sender an ein Fernsehgerät oder einen Lautsprecher in Ihrem Netz: Chromecast und andere Google-Cast-Geräte, AirPlay-Lautsprecher, DLNA- und UPnP-Renderer, Sonos-Lautsprecher, Roku-Player und Kodi.
+Übertragen schickt einen Sender an ein Fernsehgerät oder einen Lautsprecher in Ihrem Netz: Chromecast und andere Google-Cast-Geräte, DLNA- und UPnP-Renderer, Sonos-Lautsprecher, Roku-Player und Kodi. AirPlay wird in dieser Version nicht unterstützt. Während der Übertragung werden gespeicherte Positionen und der lokale Live-Puffer nicht verwendet, und die Sitzung zählt bei Anbietern mit Verbindungsgrenze als eine Verbindung.
 
 Datei > Übertragen an… durchsucht Ihr Netz und listet die gefundenen Geräte, jeweils gefolgt von ihrer Art. Wählen Sie ein Gerät und Verbinden. Nach dem Verbinden schickt das Abspielen eines Senders ihn an das Gerät. Lautsprecher wie AirPlay und Sonos geben den Ton des Senders wieder. Erneutes Übertragen an… trennt.
 
@@ -473,3 +486,5 @@ Fragen, Fehlerberichte und Release-Neuigkeiten:
 Hilfe > Über… zeigt die laufende Version und verlinkt beides. Bei einem Problem liefert Hilfe > Protokoll und Debug-Informationen kopieren die nötigen Einzelheiten.
 
 Kann der Browser den Bericht nicht öffnen, wählen Sie „Erneut versuchen“ oder kopieren Sie Titel und Beschreibung mit „Bericht kopieren“.
+
+Hilfe > Problem melden fragt nach einem einzeiligen Titel und einer Beschreibung, was Sie getan haben, was passiert ist und was Sie erwartet haben, und öffnet dann die Problemseite in Ihrem Browser mit beiden Angaben und der Programmversion. Melden Sie sich dort an und drücken Sie „Erstellen“, um sie zu senden; der letzte Schritt ist Ihrer, weil die Seite Ihr eigenes Konto braucht. Wenn der Browser den Bericht nicht öffnen kann, wählen Sie **Erneut versuchen** oder **Bericht kopieren**, um Titel und Beschreibung zu behalten, statt sie zu verlieren.
