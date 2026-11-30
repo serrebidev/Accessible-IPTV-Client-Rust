@@ -30,7 +30,10 @@ pub enum DownloadEvent {
     },
     Finished {
         id: u64,
-        result: Result<u64, String>,
+        /// Bytes written and the path the download finally
+        /// settled at (the `.part` path when the destination was
+        /// taken during the download, PR #50).
+        result: Result<(u64, PathBuf), String>,
     },
 }
 
@@ -242,11 +245,28 @@ fn sleep_cancellable(cancel: &AtomicBool, duration: std::time::Duration) -> bool
     }
 }
 
+/// Settle a finished download: publish the `.part` file at the
+/// destination without overwriting anything (PR #50 — another
+/// program can create the destination name during the capture).
+/// Returns the path the file lives at: the destination, or the
+/// `.part` path when publication failed, in which case the
+/// finished file is preserved there, never deleted.
+fn settle_download(part: &Path, destination: &Path) -> PathBuf {
+    match crate::recording::publish_new_file(part, destination) {
+        Ok(()) => {
+            // The hard-link publication leaves the temporary name.
+            let _ = std::fs::remove_file(part);
+            destination.to_path_buf()
+        }
+        Err(_) => part.to_path_buf(),
+    }
+}
+
 fn run_download(
     request: &DownloadRequest,
     cancel: &AtomicBool,
     events: &std::sync::mpsc::Sender<DownloadEvent>,
-) -> Result<u64, String> {
+) -> Result<(u64, PathBuf), String> {
     let part = part_path(&request.destination);
     let delays = [
         std::time::Duration::from_millis(200),
@@ -261,11 +281,8 @@ fn run_download(
         }
         match run_download_once(request, &part, cancel, events) {
             Ok(written) => {
-                if let Err(e) = std::fs::rename(&part, &request.destination) {
-                    let _ = std::fs::remove_file(&part);
-                    return Err(format!("Download failed: {e}"));
-                }
-                return Ok(written);
+                let settled = settle_download(&part, &request.destination);
+                return Ok((written, settled));
             }
             Err(failure) => {
                 let _ = std::fs::remove_file(&part);
@@ -468,7 +485,10 @@ mod tests {
         dir.join(name)
     }
 
-    fn collect_finished(worker: &DownloadWorker, want: usize) -> Vec<(u64, Result<u64, String>)> {
+    fn collect_finished(
+        worker: &DownloadWorker,
+        want: usize,
+    ) -> Vec<(u64, Result<(u64, PathBuf), String>)> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let mut finished = Vec::new();
         while finished.len() < want {
@@ -508,7 +528,7 @@ mod tests {
         let finished = collect_finished(&worker, 1);
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].0, 1);
-        assert_eq!(finished[0].1, Ok(body.len() as u64));
+        assert_eq!(finished[0].1, Ok((body.len() as u64, dest.clone())));
         assert_eq!(std::fs::read(&dest).expect("final file"), body.to_vec());
         assert!(!part_path(&dest).exists(), ".part must not remain");
         let _ = std::fs::remove_dir_all(dest.parent().expect("parent"));
@@ -531,7 +551,7 @@ mod tests {
         let worker = DownloadWorker::new();
         worker.start(request(7, &url, dest.clone()));
         let finished = collect_finished(&worker, 1);
-        assert_eq!(finished[0].1, Ok(body.len() as u64));
+        assert_eq!(finished[0].1, Ok((body.len() as u64, dest.clone())));
         assert_eq!(hits.load(Ordering::SeqCst), 2, "one 503 + one 200");
         assert_eq!(std::fs::read(&dest).expect("final file"), body.to_vec());
         assert!(!part_path(&dest).exists());
@@ -610,14 +630,14 @@ mod tests {
 
         let finished = collect_finished(&worker, 3);
         assert_eq!(finished[0].0, 1);
-        assert_eq!(finished[0].1, Ok(12));
+        assert_eq!(finished[0].1, Ok((12, dest1.clone())));
         assert_eq!(finished[1].0, 2);
         assert!(
             finished[1].1.is_err(),
             "canceled job must fail: {finished:?}"
         );
         assert_eq!(finished[2].0, 3);
-        assert_eq!(finished[2].1, Ok(fast_body.len() as u64));
+        assert_eq!(finished[2].1, Ok((fast_body.len() as u64, dest3.clone())));
         assert!(dest1.exists());
         assert!(!dest2.exists(), "canceled job leaves no final file");
         assert!(!part_path(&dest2).exists());
@@ -656,6 +676,34 @@ mod tests {
     }
 
     // ----- R02 helpers -----
+
+    #[test]
+    fn settle_keeps_both_files_when_the_destination_was_taken() {
+        // Python PR #50: a file created at the destination during
+        // the capture is preserved, and the finished download
+        // stays at its .part path instead of overwriting it.
+        let dest = temp_dest("taken.ts");
+        let part = part_path(&dest);
+        std::fs::write(&part, b"finished new download").expect("part");
+        std::fs::write(&dest, b"independent recording").expect("dest");
+        let settled = settle_download(&part, &dest);
+        assert_eq!(settled, part);
+        assert_eq!(std::fs::read(&dest).expect("dest"), b"independent recording");
+        assert_eq!(std::fs::read(&part).expect("part"), b"finished new download");
+        let _ = std::fs::remove_dir_all(dest.parent().expect("parent"));
+    }
+
+    #[test]
+    fn settle_publishes_to_a_free_destination() {
+        let dest = temp_dest("free.ts");
+        let part = part_path(&dest);
+        std::fs::write(&part, b"media").expect("part");
+        let settled = settle_download(&part, &dest);
+        assert_eq!(settled, dest);
+        assert_eq!(std::fs::read(&dest).expect("dest"), b"media");
+        assert!(!part.exists(), ".part must not remain");
+        let _ = std::fs::remove_dir_all(dest.parent().expect("parent"));
+    }
 
     #[test]
     fn part_path_appends_part_to_file_name() {

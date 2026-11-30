@@ -140,6 +140,24 @@ pub fn coerce_string_list(value: Option<&Value>) -> Vec<String> {
     normalize_texts(texts)
 }
 
+/// PR #50's persisted source-list form: from a list, only the
+/// string entries survive (trimmed, non-empty, de-duplicated,
+/// in order) — numbers, booleans and records are dropped, not
+/// stringified. A bare string keeps the legacy comma split; any
+/// other container becomes an empty list.
+fn normalize_source_strings(value: Option<&Value>) -> Vec<String> {
+    match value {
+        Some(Value::Array(items)) => {
+            let texts = items.iter().filter_map(|item| match item {
+                Value::String(text) => Some(text.clone()),
+                _ => None,
+            });
+            normalize_texts(texts)
+        }
+        _ => coerce_string_list(value),
+    }
+}
+
 fn normalize_texts(texts: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for text in texts {
@@ -260,9 +278,37 @@ impl Config {
         // use) and this port's legacy `epg_urls`. Normalizing both
         // keeps an imported Python backup's guide list intact and
         // loadable instead of preserved-but-ignored (audit E01).
+        // PR #50: the persisted form keeps only real entries —
+        // Python's `_normalize_source_lists` drops non-string
+        // entries instead of stringifying them, on load and save
+        // alike (normalize runs in both). A bare comma string
+        // keeps this port's legacy split (E01).
         for key in ["epgs", "epg_urls"] {
-            let list = coerce_string_list(self.values.get(key));
+            let list = normalize_source_strings(self.values.get(key));
             self.values.insert(key.to_string(), json!(list));
+        }
+        // PR #50, same rule for `playlists`: valid entries are
+        // non-empty strings and provider records (objects); any
+        // other entry is dropped, order preserved, and a container
+        // that is not a list becomes an empty list. A bare string
+        // keeps the legacy read in `configured_entries`.
+        match self.values.get("playlists") {
+            Some(Value::Array(entries)) => {
+                let kept: Vec<Value> = entries
+                    .iter()
+                    .filter(|entry| match entry {
+                        Value::String(text) => !text.is_empty(),
+                        Value::Object(map) => !map.is_empty(),
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect();
+                self.values.insert("playlists".to_string(), json!(kept));
+            }
+            Some(Value::String(_)) | None => {}
+            Some(_) => {
+                self.values.insert("playlists".to_string(), json!([]));
+            }
         }
         for key in ["prefer_audio_description", "shutdown_after_recordings"] {
             let flag = coerce_bool(self.values.get(key), false);
@@ -288,8 +334,14 @@ impl Config {
         self.values
             .insert("notify_reminder_guide_changes".to_string(), json!(flag));
         // Truncation is the Python int() behavior; clamped to 0..=3 below.
+        // PR #50: a non-finite value (JSON 1e309 parses to infinity)
+        // makes Python's int() raise OverflowError, which its loader
+        // recovers as the default level, the rest of the config
+        // untouched — a saturating cast would silently land on 3 or 0.
         #[allow(clippy::cast_possible_truncation)]
-        let level = coerce_f64(self.values.get("announcement_level")).map_or(2, |n| n as i64);
+        let level = coerce_f64(self.values.get("announcement_level"))
+            .filter(|n| n.is_finite())
+            .map_or(2, |n| n as i64);
         self.values
             .insert("announcement_level".to_string(), json!(level.clamp(0, 3)));
         // Per-event announcement switches (Python
@@ -482,6 +534,73 @@ pub struct Loaded {
     pub recovered: Vec<PathBuf>,
 }
 
+/// Parse config JSON the way Python's `json` module does: a
+/// number beyond the f64 range (1e309) is infinity there, while
+/// serde_json refuses the whole document — which would condemn
+/// an otherwise good config to the `.corrupt` path (PR #50).
+/// On a strict-parse failure, retry once with each overflowing
+/// number literal quoted as a string: the coercion helpers parse
+/// strings back to floats, infinity included, and each field's
+/// own normalization decides what an infinite value means (the
+/// announcement level resets to its default).
+fn parse_json_lenient(text: &str) -> Option<Value> {
+    if let Ok(value) = serde_json::from_str::<Value>(text) {
+        return Some(value);
+    }
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string {
+            out.push(byte);
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            index += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        let starts_number = byte.is_ascii_digit()
+            || (byte == b'-' && bytes.get(index + 1).is_some_and(u8::is_ascii_digit));
+        if !starts_number {
+            out.push(byte);
+            index += 1;
+            continue;
+        }
+        let start = index;
+        index += 1;
+        while index < bytes.len()
+            && (bytes[index].is_ascii_digit()
+                || matches!(bytes[index], b'.' | b'e' | b'E' | b'+' | b'-'))
+        {
+            index += 1;
+        }
+        let token = &text[start..index];
+        match token.parse::<f64>() {
+            Ok(value) if !value.is_finite() => {
+                out.push(b'"');
+                out.extend_from_slice(token.as_bytes());
+                out.push(b'"');
+            }
+            _ => out.extend_from_slice(token.as_bytes()),
+        }
+    }
+    let out = String::from_utf8(out).ok()?;
+    serde_json::from_str::<Value>(&out).ok()
+}
+
 /// Try each candidate in order; fall back to defaults aimed at
 /// `write_target`. Corrupt candidates are preserved, never deleted.
 #[must_use]
@@ -491,9 +610,7 @@ pub fn load(candidates: &[PathBuf], write_target: &Path) -> Loaded {
         let Ok(text) = fs::read_to_string(candidate) else {
             continue;
         };
-        let parsed = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(Config::from_json);
+        let parsed = parse_json_lenient(&text).and_then(Config::from_json);
         if let Some(config) = parsed {
             return Loaded {
                 config,
@@ -651,6 +768,61 @@ mod tests {
                 variant_max_mbps: 0.0,
             }
         );
+    }
+
+    #[test]
+    fn non_finite_announcement_level_recovers_without_losing_the_config() {
+        // Python PR #50: JSON 1e309 parses to infinity, int() raises
+        // OverflowError, and the loader recovers just the level.
+        // serde_json refuses the literal outright, so the config
+        // goes through the loader's lenient parse.
+        for text in ["1e309", "-1e309"] {
+            let raw = format!(
+                r#"{{"playlists": ["https://example.invalid/list.m3u"], "announcement_level": {text}}}"#
+            );
+            let config = Config::from_json(parse_json_lenient(&raw).expect("lenient parse"))
+                .expect("object");
+            assert_eq!(config.raw()["announcement_level"], json!(2), "{text}");
+            assert_eq!(
+                config.string_list("playlists"),
+                ["https://example.invalid/list.m3u"]
+            );
+        }
+        // A "1e309" inside a string value is text, not a number:
+        // the lenient pass must leave it alone.
+        let raw = r#"{"announcement_level": 1, "notes": "level 1e309 test"}"#;
+        let config = Config::from_json(parse_json_lenient(raw).expect("lenient parse"))
+            .expect("object");
+        assert_eq!(config.raw()["notes"], json!("level 1e309 test"));
+        assert_eq!(config.raw()["announcement_level"], json!(1));
+    }
+
+    #[test]
+    fn source_lists_normalize_like_python_pr50() {
+        // Valid entries keep their order; everything else drops.
+        let config = config_from(
+            r#"{"playlists": ["list.m3u", null, {"type": "xtream", "id": "p"}, 42, "list2.m3u"],
+                "epgs": [false, "guide.xml", {}, "another.xml"]}"#,
+        );
+        assert_eq!(
+            config.raw()["playlists"],
+            json!(["list.m3u", {"type": "xtream", "id": "p"}, "list2.m3u"])
+        );
+        assert_eq!(config.raw()["epgs"], json!(["guide.xml", "another.xml"]));
+        // A container of the wrong type becomes an empty list, and
+        // the rest of the config survives.
+        for (key, bad, other) in [
+            ("playlists", "123", "epgs"),
+            ("epgs", "123", "playlists"),
+            ("epgs", r#"{"url": "guide.xml"}"#, "playlists"),
+            ("epgs", "null", "playlists"),
+        ] {
+            let config = config_from(&format!(
+                r#"{{"playlists": ["list.m3u"], "epgs": ["guide.xml"], "{key}": {bad}}}"#
+            ));
+            assert_eq!(config.raw()[key], json!([]), "{key} = {bad}");
+            assert_eq!(config.string_list(other).len(), 1, "{other} survives");
+        }
     }
 
     #[test]

@@ -38,9 +38,23 @@ const ERR_NOT_A_BACKUP: &str = "Not an Accessible IPTV settings backup.";
 /// # Errors
 /// Python's messages: the plaintext-size limit is checked first
 /// ("Settings are too large to back up."), then an empty password
-/// ("A backup password is required.").
+/// ("A backup password is required."), and finally the encrypted
+/// envelope against the same limit (PR #50).
 pub fn export_settings(config_json_bytes: &[u8], password: &str) -> Result<Vec<u8>, String> {
-    if config_json_bytes.len() > MAX_BACKUP_BYTES {
+    export_settings_limited(config_json_bytes, password, MAX_BACKUP_BYTES)
+}
+
+/// [`export_settings`] with the size limit as a parameter, so
+/// tests can cross it without a 16 MiB fixture. PR #50: the
+/// limit applies to the final encrypted envelope, not just the
+/// plaintext — base64 growth could otherwise push an accepted
+/// config past the import limit and strand the backup.
+fn export_settings_limited(
+    config_json_bytes: &[u8],
+    password: &str,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    if config_json_bytes.len() > limit {
         return Err("Settings are too large to back up.".to_string());
     }
     if password.is_empty() {
@@ -51,11 +65,15 @@ pub fn export_settings(config_json_bytes: &[u8], password: &str) -> Result<Vec<u
     let key = derive_key(password, &salt);
     let token = fernet_encrypt(&key, config_json_bytes)
         .map_err(|()| "Could not generate random IV.".to_string())?;
-    Ok(format!(
+    let envelope = format!(
         "{{\"format\": \"{FORMAT}\", \"salt\": \"{}\", \"data\": \"{token}\"}}",
         STANDARD.encode(salt)
     )
-    .into_bytes())
+    .into_bytes();
+    if envelope.len() > limit {
+        return Err("Settings are too large to back up.".to_string());
+    }
+    Ok(envelope)
 }
 
 /// Decrypt backup envelope bytes back to the config JSON bytes.
@@ -737,6 +755,22 @@ mod tests {
         assert_eq!(restored["jobs"][1]["status"], crate::dvr::STATUS_SCHEDULED);
         assert_eq!(restored["reminders"], bundle["reminders"]);
         assert_eq!(restored["search_seen"], bundle["search_seen"]);
+    }
+
+    #[test]
+    fn legacy_export_checks_the_encrypted_envelope_size() {
+        // Python PR #50: a config under the limit whose encrypted
+        // envelope crosses it must be refused before any file is
+        // replaced — the import side would reject the result.
+        let config = br#"{"playlists": ["https://example.invalid/list.m3u"], "epgs": []}"#;
+        let envelope = export_settings(config, "secret").unwrap();
+        let refused = export_settings_limited(config, "secret", envelope.len() - 1);
+        assert_eq!(
+            refused.unwrap_err(),
+            "Settings are too large to back up."
+        );
+        // And the full-size export still imports back.
+        assert_eq!(import_settings(&envelope, "secret").unwrap(), config);
     }
 
     #[test]
