@@ -118,4 +118,12 @@ changed — every new state below is session-only, like Python's.
 
 ## Gate
 
-To be filled in with the recorded results before shipping.
+Local gate on this branch (2026-11-30): `cargo fmt --all -- --check`
+clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean (fallout fixed in the port's own code: a `float_cmp` allow on the
+interval test's exact constants, `clone_from` for the last-played URL,
+an if-let restructure in the due check); `cargo test --locked
+--workspace` 567 passed / 0 failed (iptv-core 522, iptv-app 25,
+iptv-vlc 9, remaining suites 11); playlist parity PASS against the
+a29ad9a3 checkout; `git diff --check` clean; `msgfmt --check` clean on
+all 13 catalogues (no new strings in this port).

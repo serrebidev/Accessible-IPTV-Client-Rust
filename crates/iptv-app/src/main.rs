@@ -4581,7 +4581,14 @@ fn probe_channel_media_now(wiring: &Wiring, channel: &Channel) {
     let probe = probe.clone();
     let channel_url = channel.url.clone();
     std::thread::spawn(move || {
-        run_media_probe(&probe, &identity, attempt, &channel_url, &fetch_url, &headers);
+        run_media_probe(
+            &probe,
+            &identity,
+            attempt,
+            &channel_url,
+            &fetch_url,
+            &headers,
+        );
     });
 }
 
@@ -12315,7 +12322,7 @@ fn play_builtin(
     status: Status,
 ) {
     ensure_player_window(player, persist, status);
-    player.borrow_mut().last_played_url = request.url.clone();
+    player.borrow_mut().last_played_url.clone_from(&request.url);
     {
         let mut state = player.borrow_mut();
         if !vlc_engine_settled(&mut state) {
@@ -19306,29 +19313,26 @@ fn refresh_epg_when_due(wiring: &Wiring) {
     let incomplete_due = {
         let marker = wiring.epg_incomplete.borrow();
         match &*marker {
-            Some((hash, retry_at)) if *hash == hash_epg_sources(&sources) => {
-                Some(now >= *retry_at)
-            }
+            Some((hash, retry_at)) if *hash == hash_epg_sources(&sources) => Some(now >= *retry_at),
             _ => None,
         }
     };
-    let due = match incomplete_due {
-        Some(due) => due,
-        None => {
-            let config = wiring.persist.config.borrow();
-            let interval = iptv_core::epg::epg_auto_interval_seconds(
-                config.f64_or("epg_auto_import_interval_hours", 6.0),
-            );
-            // A zero interval forces an import at playlist
-            // startup; it must not turn this timer into a
-            // continuous reimport.
-            interval > 0.0
-                && iptv_core::epg::epg_import_interval_elapsed(
-                    config.f64_or("epg_last_import_epoch", 0.0),
-                    now,
-                    interval,
-                )
-        }
+    let due = if let Some(due) = incomplete_due {
+        due
+    } else {
+        let config = wiring.persist.config.borrow();
+        let interval = iptv_core::epg::epg_auto_interval_seconds(
+            config.f64_or("epg_auto_import_interval_hours", 6.0),
+        );
+        // A zero interval forces an import at playlist
+        // startup; it must not turn this timer into a
+        // continuous reimport.
+        interval > 0.0
+            && iptv_core::epg::epg_import_interval_elapsed(
+                config.f64_or("epg_last_import_epoch", 0.0),
+                now,
+                interval,
+            )
     };
     if due {
         dispatch_epg_load(wiring, sources);

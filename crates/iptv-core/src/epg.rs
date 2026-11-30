@@ -519,7 +519,11 @@ pub fn epg_auto_interval_seconds(interval_hours: f64) -> f64 {
 /// import stamp. A missing, non-finite or far-future stamp
 /// counts as elapsed.
 #[must_use]
-pub fn epg_import_interval_elapsed(last_import_epoch: f64, now: i64, interval_seconds: f64) -> bool {
+pub fn epg_import_interval_elapsed(
+    last_import_epoch: f64,
+    now: i64,
+    interval_seconds: f64,
+) -> bool {
     if !last_import_epoch.is_finite() || last_import_epoch <= 0.0 {
         return true;
     }
@@ -3540,6 +3544,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // the sanitized outputs are exact constants
     fn auto_interval_sanitizes_like_python_pr49() {
         // Python's parametrized cases: "NaN", "inf", "-inf"
         // and 1e308 hours all fall back to the six-hour default.
