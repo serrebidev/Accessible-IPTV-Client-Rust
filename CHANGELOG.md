@@ -5,6 +5,18 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.44
+
+Guide, recording and playback fixes from the Python client:
+
+- Automatic guide imports now arrive on schedule even while the window sits in the tray, and a failed freshness check no longer triggers an import on a guess.
+- A gzipped guide download that resumes after an interruption validates the server's byte range before appending and is verified to the end of the file, so two different copies can never be spliced together; a failed verification starts the download clean.
+- Deleting a saved position in Continue Watching while that item is playing no longer lets the position silently come back at the next checkpoint.
+- A stopped channel keeps counting against its provider's connection limit until the playback engine has fully stopped, so a replacement stream is never refused — or admitted — against a connection that is still closing.
+- Media probes are owned per attempt: a slow probe can no longer remove its replacement's registration or publish a stale classification, and no probe starts while the app is closing.
+- Right-clicking a row in Scheduled Recordings selects the row (or keeps the multi-row selection the click lands inside) before the context menu opens.
+- Opening the recordings folder no longer freezes the window when the folder sits on an offline network share, and an invalid saved recordings-folder value counts as unset instead of breaking the folder actions.
+
 ## 0.4.43
 
 - Recording, playback and schedule regressions fixed, matching the Python client's v1.152.6 (PR #48): a failed recording-schedule save now warns once and keeps retrying in the background instead of silently losing the schedule; settings backup validation rejects a job with an invalid pause period, like loading does.
