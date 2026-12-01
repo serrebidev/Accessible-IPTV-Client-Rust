@@ -5,6 +5,13 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.47
+
+Hungarian polish ported from the Python client's PR #51:
+
+- The two partial guide import messages (the "Partial EPG Import" caption and the loaded-sources report) take Tibor's revised Hungarian wording.
+- The Hungarian user guide gains a paragraph in the guide-import section explaining what a partial import reports and that a source which fails to load keeps its previously stored data.
+
 ## 0.4.46
 
 Data preservation fixes ported from the Python client's PR #50:
