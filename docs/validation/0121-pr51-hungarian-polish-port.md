@@ -33,4 +33,12 @@ No other language changed; no new msgids; no code changed.
 
 ## Gate
 
-To be filled in with the recorded results before shipping.
+Recorded 2026-12-01 on the final tree: `cargo fmt --all --
+--check` clean; `cargo clippy --locked --workspace
+--all-targets -- -D warnings` clean; `cargo test --locked
+--workspace` 572 passed / 0 failed (unchanged count — text
+only); playlist parity PASS against the a29ad9a3 checkout;
+`git diff --check` clean; `msgfmt --check` clean on all 13
+catalogues. The two revised Hungarian strings were verified
+byte-for-byte against the Python post-#51 catalogue by parsing
+both files and comparing the decoded values.
