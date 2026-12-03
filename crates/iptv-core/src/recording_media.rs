@@ -571,6 +571,7 @@ pub fn save_excerpt(
         |_| path.to_string_lossy().into_owned(),
         |resolved| resolved.to_string_lossy().into_owned(),
     );
+    #[cfg_attr(not(unix), allow(unused_mut))] // mut only for the unix `nice` prefix
     let mut args: Vec<String> = vec![
         "-hide_banner".into(),
         "-nostdin".into(),

@@ -33,12 +33,13 @@ for path in "$@"; do
 done
 ((${#objects[@]})) || { echo "bundle-deps: no ELF files under $*" >&2; exit 1; }
 
+# ldd prints every library an object loads, its dependencies' dependencies included, each
+# resolved the way the loader does it for that object: so only the given files are read.
+# A copied library read alone can miss a sibling that its parent's search path finds
+# (Samba's private libraries), which is not missing at run time.
 declare -A queued=()
-for f in "${objects[@]}"; do queued[$f]=1; done
-pending=("${objects[@]}")
-while ((${#pending[@]})); do
-	f=${pending[0]}
-	pending=("${pending[@]:1}")
+for f in "${objects[@]}"; do
+	queued[$f]=1
 	while read -r name arrow target _; do
 		[[ $arrow == '=>' ]] || continue
 		if [[ $target == not ]]; then
@@ -52,7 +53,6 @@ while ((${#pending[@]})); do
 		cp -L -- "$target" "$copy"
 		chmod 644 -- "$copy"
 		queued[$copy]=1
-		pending+=("$copy")
 	done < <(ldd -- "$f" 2>/dev/null || true)
 done
 

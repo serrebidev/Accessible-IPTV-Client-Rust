@@ -4,8 +4,10 @@
 //! support, but when the build machine has `gstreamer-player-1.0`, the
 //! wxWidgets GTK media backend calls the `GstPlayer` API (`gst_player_*`)
 //! and the app links it directly. Release builds leave that module out, so
-//! wx uses its plain GStreamer backend and the package does not need
+//! wx uses its plain `GStreamer` backend and the package does not need
 //! libgstplayer, which most Fedora installs lack.
+// A build script opens no console window: hidden_command's reason does not apply.
+#[allow(clippy::disallowed_methods)]
 fn main() {
     // Compile the gettext catalogs in `po/` to the `locale/` tree
     // `patois::embed_domain!` reads at compile time. Without the

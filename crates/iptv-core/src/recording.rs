@@ -1017,29 +1017,28 @@ pub fn publish_new_file(temporary: &Path, destination: &Path) -> Result<(), Stri
         // exclusive create and copy the bytes in, removing the
         // claimed name again if the copy fails.
         match std::fs::hard_link(temporary, destination) {
-            Ok(()) => return Ok(()),
+            Ok(()) => Ok(()),
             Err(link_error) => {
-                let mut target = match std::fs::OpenOptions::new()
+                let Ok(mut target) = std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .open(destination)
-                {
-                    Ok(file) => file,
-                    Err(_) => return Err(link_error.to_string()),
+                else {
+                    return Err(link_error.to_string());
                 };
                 let copied = std::fs::File::open(temporary)
                     .map_err(|e| e.to_string())
                     .and_then(|mut source| {
                         std::io::copy(&mut source, &mut target).map_err(|e| e.to_string())
                     });
-                return match copied {
+                match copied {
                     Ok(_) => Ok(()),
                     Err(error) => {
                         drop(target);
                         let _ = std::fs::remove_file(destination);
                         Err(error)
                     }
-                };
+                }
             }
         }
     }
