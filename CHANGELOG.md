@@ -5,6 +5,12 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.48
+
+Guide import hardening ported from the Python client's PR #52:
+
+- Only channel and programme elements that are direct children of the guide's root are imported now, and only a record's direct children are read as its fields. Nested extension metadata reusing those element names can no longer rename a channel, replace a programme, or make a source with no real channel definitions count as loaded.
+
 ## 0.4.47
 
 Hungarian polish ported from the Python client's PR #51:
