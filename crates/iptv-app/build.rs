@@ -1,9 +1,11 @@
 //! Link fix for the `wx` `MediaCtrl` Linux backend.
 //!
 //! wxdragon-sys 0.9.24 probes `gstreamer-video-1.0` for its Linux media
-//! support, but the wxWidgets GTK media backend calls the `GstPlayer` API
-//! (`gst_player_*`), which lives in `gstreamer-player-1.0`. Until upstream
-//! probes the right pkg-config module, the app links it directly.
+//! support, but when the build machine has `gstreamer-player-1.0`, the
+//! wxWidgets GTK media backend calls the `GstPlayer` API (`gst_player_*`)
+//! and the app links it directly. Release builds leave that module out, so
+//! wx uses its plain GStreamer backend and the package does not need
+//! libgstplayer, which most Fedora installs lack.
 fn main() {
     // Compile the gettext catalogs in `po/` to the `locale/` tree
     // `patois::embed_domain!` reads at compile time. Without the
@@ -22,7 +24,12 @@ fn main() {
         .expect("minisign.pub holds the key on line 2")
         .trim();
     println!("cargo:rustc-env=IPTV_MINISIGN_PUBLIC_KEY={key}");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux")
+        && std::process::Command::new("pkg-config")
+            .args(["--exists", "gstreamer-player-1.0"])
+            .status()
+            .is_ok_and(|s| s.success())
+    {
         println!("cargo:rustc-link-lib=gstplayer-1.0");
     }
 }

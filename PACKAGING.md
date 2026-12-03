@@ -67,7 +67,13 @@ archive contents sit at the root (the updater extracts over
 the app folder):
 
 - `accessible-iptv-client.zip` — Windows (portable);
-- `accessible-iptv-client.tar.gz` — Linux (portable);
+- `accessible-iptv-client.tar.gz` — Linux (portable), built in a
+  Debian 13 container: glibc 2.41 or newer, so Debian 13 and
+  Fedora 45 and later. libVLC's plugins carry their own ffmpeg
+  and codec libraries in `lib/` (`tools/linux/bundle-deps.sh`);
+  GTK, GStreamer, graphics, audio and GnuTLS come from the host.
+  The release's Linux smoke job checks every ELF file resolves and
+  the app starts in Debian 13 and Fedora 45 containers;
 - `accessible-iptv-client.dmg` — macOS. The macOS package is
   a bare unsigned binary rather than a signed app bundle, so
   ship-shape falls back to opening the verified disk image

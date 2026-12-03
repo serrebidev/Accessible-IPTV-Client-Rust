@@ -1,6 +1,6 @@
 [package]
 name = "iptv-app"
-version = "0.4.48"
+version = "0.4.49"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -19,12 +19,14 @@ iptv-sapi = { path = "../iptv-sapi" }
 ship-shape = "0.6"
 # See the workspace root Cargo.toml for why wxdragon's
 # default features are off (the wx-asserts dialog class,
-# validation 0095); every other default is re-enabled here.
+# validation 0095); every other default is re-enabled here
+# except wx-tiff and wx-jpeg: the app decodes no TIFF or JPEG
+# through wx, and on Linux they link the build machine's
+# libtiff and libjpeg, whose sonames differ between Debian,
+# Fedora and Ubuntu, so the package would not start elsewhere.
 wxdragon = { workspace = true, features = [
     "media-ctrl",
     "wx-printing",
-    "wx-tiff",
-    "wx-jpeg",
     "wx-tango-icons",
     "wx-extra-image-formats",
     "wx-regex",

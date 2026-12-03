@@ -5,6 +5,14 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.49
+
+The Linux package now runs on Debian 13, Fedora 45 and newer distributions:
+
+- It is built on Debian 13, so it needs glibc 2.41 or newer. The previous package was built on Ubuntu 26.04, needed glibc 2.43, and did not start on Debian 13.
+- It no longer links Ubuntu's JPEG, TIFF and GStreamer player libraries, which other distributions name differently or do not install.
+- The bundled player engine now carries the ffmpeg and codec libraries its plugins need, in a `lib` folder beside it, so playback no longer depends on which ffmpeg version the system has.
+
 ## 0.4.48
 
 Guide import hardening ported from the Python client's PR #52:
