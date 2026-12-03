@@ -771,9 +771,16 @@ fn parse_xmltv_inner(xml: &str) -> (EpgGuide, Option<String>) {
                 if depth == 1 && name == "tv" {
                     saw_tv_root = true;
                 }
+                // Only direct children of <tv> are XMLTV records
+                // (Python PR #52): nested extension metadata can
+                // reuse the record element names, and reading it
+                // as records can rename channels, drop schedules,
+                // or make a source with no real channel
+                // definitions count as successful.
                 start_element(
                     &name,
                     &e,
+                    depth,
                     &mut channel,
                     &mut programme,
                     &mut capture,
@@ -795,6 +802,7 @@ fn parse_xmltv_inner(xml: &str) -> (EpgGuide, Option<String>) {
                 let name = local_name(e.name().as_ref());
                 end_element(
                     &name,
+                    depth,
                     &mut guide,
                     &mut channel,
                     &mut programme,
@@ -825,21 +833,23 @@ fn parse_xmltv_inner(xml: &str) -> (EpgGuide, Option<String>) {
 }
 
 /// Apply one opening tag to the parse state: begin a channel or
-/// programme, or start capturing the text of a known child.
+/// programme (direct children of the root only), or start
+/// capturing the text of a known child.
 fn start_element(
     name: &str,
     element: &quick_xml::events::BytesStart<'_>,
+    depth: i64,
     channel: &mut Option<(String, String)>,
     programme: &mut Option<PendingProgramme>,
     capture: &mut Option<&'static str>,
     text: &mut String,
 ) {
     match name {
-        "channel" => {
+        "channel" if depth == 2 => {
             let id = attr(element, "id").unwrap_or_default();
             *channel = Some((id, String::new()));
         }
-        "programme" => {
+        "programme" if depth == 2 => {
             *programme = Some(PendingProgramme {
                 row: Programme {
                     channel_id: attr(element, "channel").unwrap_or_default(),
@@ -858,30 +868,30 @@ fn start_element(
                 episode_ns_found: false,
             });
         }
-        "sub-title" if programme.is_some() => {
+        "sub-title" if depth == 3 && programme.is_some() => {
             *capture = Some("sub-title");
             text.clear();
         }
-        "episode-num" if programme.is_some() => {
+        "episode-num" if depth == 3 && programme.is_some() => {
             if let Some(p) = programme.as_mut() {
                 p.episode_is_ns = attr(element, "system").as_deref() == Some("xmltv_ns");
             }
             *capture = Some("episode-num");
             text.clear();
         }
-        "display-name" if channel.is_some() => {
+        "display-name" if depth == 3 && channel.is_some() => {
             *capture = Some("display-name");
             text.clear();
         }
-        "title" if programme.is_some() => {
+        "title" if depth == 3 && programme.is_some() => {
             *capture = Some("title");
             text.clear();
         }
-        "desc" if programme.is_some() => {
+        "desc" if depth == 3 && programme.is_some() => {
             *capture = Some("desc");
             text.clear();
         }
-        "length" if programme.is_some() => {
+        "length" if depth == 3 && programme.is_some() => {
             let units = attr(element, "units").unwrap_or_default();
             if let Some(p) = programme.as_mut() {
                 p.length = Some((String::new(), units));
@@ -889,7 +899,7 @@ fn start_element(
             *capture = Some("length");
             text.clear();
         }
-        "duration" if programme.is_some() => {
+        "duration" if depth == 3 && programme.is_some() => {
             *capture = Some("duration");
             text.clear();
         }
@@ -898,9 +908,11 @@ fn start_element(
 }
 
 /// Apply one closing tag to the parse state (first display name / title /
-/// description wins, as in the reference import).
+/// description wins, as in the reference import). Record elements
+/// close only at the root's child level, matching `start_element`.
 fn end_element(
     name: &str,
+    depth: i64,
     guide: &mut EpgGuide,
     channel: &mut Option<(String, String)>,
     programme: &mut Option<PendingProgramme>,
@@ -908,7 +920,7 @@ fn end_element(
     text: &str,
 ) {
     match name {
-        "channel" => {
+        "channel" if depth == 1 => {
             if let Some((id, display)) = channel.take() {
                 // First definition in a source wins; Python skips
                 // repeats so a renumbered id never wipes the rows
@@ -921,7 +933,7 @@ fn end_element(
                 }
             }
         }
-        "programme" => {
+        "programme" if depth == 1 => {
             if let Some(pending) = programme.take() {
                 if let Some(p) = pending.finish() {
                     guide
@@ -932,7 +944,9 @@ fn end_element(
                 }
             }
         }
-        "display-name" | "title" | "desc" | "length" | "duration" | "sub-title" | "episode-num" => {
+        "display-name" | "title" | "desc" | "length" | "duration" | "sub-title" | "episode-num"
+            if depth == 2 =>
+        {
             if let Some(kind) = capture.take() {
                 let value = text.trim().to_string();
                 match kind {
@@ -3568,6 +3582,60 @@ mod tests {
         assert_eq!(parse_content_range("bytes 0-99/*"), Some((0, 99, None)));
         assert_eq!(parse_content_range("items 0-1/2"), None);
         assert_eq!(parse_content_range("bytes 5/9"), None);
+    }
+
+    #[test]
+    fn nested_metadata_records_are_ignored_like_python_pr52() {
+        // Python PR #52, test 1: a guide whose only channel lives
+        // inside <metadata> defines no channels at all, so the
+        // load's zero-channel rule refuses the source and stored
+        // data survives.
+        let guide = parse_xmltv_checked(
+            "<tv><metadata><channel id=\"station\">\
+             <display-name>Wrong Station</display-name></channel></metadata></tv>",
+        )
+        .expect("well-formed guide parses");
+        assert!(guide.channels.is_empty());
+        assert_eq!(guide.programme_count(), 0);
+
+        // Test 2 (both namespace shapes): nested copies of the
+        // real channel and programme — the nested channel placed
+        // BEFORE the real one, as metadata blocks usually are —
+        // leave the direct records intact.
+        for ns in ["", " xmlns=\"urn:example:xmltv\""] {
+            let xml = format!(
+                "<tv{ns}><metadata><channel id=\"station\">\
+                 <display-name>Wrong Station</display-name></channel></metadata>\
+                 <channel id=\"station\"><display-name>Original Station</display-name></channel>\
+                 <programme channel=\"station\" start=\"20261201180000 +0000\" \
+                 stop=\"20261201190000 +0000\"><title>Original Station show</title></programme>\
+                 <metadata><programme channel=\"station\" start=\"20261201180000 +0000\" \
+                 stop=\"20261201190000 +0000\"><title>Wrong show</title></programme></metadata></tv>"
+            );
+            let guide = parse_xmltv_checked(&xml).expect("guide parses");
+            assert_eq!(guide.channels.len(), 1, "namespace: {ns:?}");
+            assert_eq!(guide.channels[0].display_name, "Original Station");
+            assert_eq!(guide.programme_count(), 1);
+            assert_eq!(
+                guide.programmes["station"][0].title,
+                "Original Station show"
+            );
+        }
+
+        // A programme nested inside a real programme cannot
+        // replace it, and a title nested below a record's direct
+        // children is not the record's title.
+        let guide = parse_xmltv_checked(
+            "<tv><channel id=\"station\"><display-name>Station</display-name></channel>\
+             <programme channel=\"station\" start=\"20261201180000 +0000\" \
+             stop=\"20261201190000 +0000\"><extra><title>Nested title</title></extra>\
+             <programme channel=\"station\" start=\"20261201200000 +0000\" \
+             stop=\"20261201210000 +0000\"><title>Inner show</title></programme>\
+             <title>Real title</title></programme></tv>",
+        )
+        .expect("guide parses");
+        assert_eq!(guide.programme_count(), 1);
+        assert_eq!(guide.programmes["station"][0].title, "Real title");
     }
 
     #[test]
