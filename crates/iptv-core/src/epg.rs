@@ -944,8 +944,7 @@ fn end_element(
                 }
             }
         }
-        "display-name" | "title" | "desc" | "length" | "duration" | "sub-title"
-        | "episode-num"
+        "display-name" | "title" | "desc" | "length" | "duration" | "sub-title" | "episode-num"
             if depth == 2 =>
         {
             if let Some(kind) = capture.take() {
