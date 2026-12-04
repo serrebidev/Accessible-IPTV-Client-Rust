@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.50
+
+Linux screen readers now announce the Categories tree rows and expansion state. Use Left and Right to collapse or expand groups, and type a letter to jump to a category.
+
 ## 0.4.49
 
 The Linux package now runs on Debian 13, Fedora 45 and newer distributions:
