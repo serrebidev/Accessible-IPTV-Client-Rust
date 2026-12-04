@@ -186,4 +186,12 @@ record is the Mac run below.
 
 ## Gate
 
-GATE-NUMBERS-PLACEHOLDER
+Mac gate on port-pr55 at c7d16c3: fmt clean, clippy clean,
+cargo test --locked --workspace 584 passed / 0 failed,
+playlist parity PASS, msgfmt ×13 clean, git diff --check
+clean — GATE-PASS. VM cross-checks: iptv-core suite 549
+passed / 0 failed (two consecutive full runs), and
+`cargo check` + `cargo clippy --all-targets` for
+x86_64-pc-windows-gnu clean (the v0.4.51 lesson: Windows-only
+arms are checked on this VM before release, since the Mac
+gate never compiles them).
