@@ -3919,7 +3919,12 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
         let reminder_id_s = reminder.id.clone();
         let reminder_snap_s = reminder.clone();
         button.on_click(move |_| {
-            apply_alert_choice(&wiring_s, &reminder_id_s, now_epoch() + 300, Some(&reminder_snap_s));
+            apply_alert_choice(
+                &wiring_s,
+                &reminder_id_s,
+                now_epoch() + 300,
+                Some(&reminder_snap_s),
+            );
             wiring_s.reminder_window_open.set(false);
             frame.hide();
         });
@@ -9540,10 +9545,7 @@ fn menu_recordings_action(
             // state and says so, instead of arming a shutdown
             // the settings do not record (or claiming one is
             // off while it is still on).
-            if persist.set_and_save_checked(
-                "shutdown_after_recordings",
-                serde_json::json!(next),
-            ) {
+            if persist.set_and_save_checked("shutdown_after_recordings", serde_json::json!(next)) {
                 // Audit R17, mirroring Python's arming: the recorded
                 // flag restarts at arming — work already finished
                 // before arming must not trigger a shutdown; work
@@ -25511,10 +25513,11 @@ fn saved_search_action(
     let resolved: Vec<&iptv_core::Channel> = if found.channel_entries.is_empty() {
         iptv_core::saved_searches::resolve_channels(&found.channel_keys, &channels)
     } else {
-        resolved_owned = iptv_core::favorite_collections::resolve(&found.channel_entries, &channels)
-            .into_iter()
-            .filter_map(|(_, channel)| channel)
-            .collect::<Vec<_>>();
+        resolved_owned =
+            iptv_core::favorite_collections::resolve(&found.channel_entries, &channels)
+                .into_iter()
+                .filter_map(|(_, channel)| channel)
+                .collect::<Vec<_>>();
         resolved_owned.iter().collect()
     };
     let Some(first) = resolved.first() else {
@@ -30772,10 +30775,9 @@ fn execute_shutdown(status: Status) {
 /// armed, and the caller hears about it. Returns whether the
 /// disarm landed.
 fn disarm_shutdown(wiring: &Wiring) -> bool {
-    let saved = wiring.persist.set_and_save_checked(
-        "shutdown_after_recordings",
-        serde_json::json!(false),
-    );
+    let saved = wiring
+        .persist
+        .set_and_save_checked("shutdown_after_recordings", serde_json::json!(false));
     if saved {
         wiring.recorded.set(false);
         wiring.shutdown_attempted.set(false);
@@ -30798,10 +30800,10 @@ fn shutdown_now_after_recordings(wiring: &Wiring, status: Status) -> bool {
         || wiring.dvr.borrow().pending_count() > 0
         || catchup_preparation_pending(wiring)
     {
-        if wiring.persist.set_and_save_checked(
-            "shutdown_after_recordings",
-            serde_json::json!(true),
-        ) {
+        if wiring
+            .persist
+            .set_and_save_checked("shutdown_after_recordings", serde_json::json!(true))
+        {
             wiring.recorded.set(true);
         }
         wiring.shutdown_attempted.set(false);
