@@ -764,15 +764,13 @@ fn file_identity(meta: &fs::Metadata) -> FileIdentity {
             second: meta.ino(),
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        FileIdentity {
-            first: u64::from(meta.volume_serial_number()),
-            second: meta.file_index(),
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
+    // Windows: the volume/file-index accessors are still
+    // unstable (`windows_by_handle`, rust-lang/rust#63010),
+    // and stable std exposes no file id — so Windows uses
+    // the size+mtime identity, like any other platform
+    // without a device/inode pair. A replaced file still
+    // fails the stamp check unless it matches in both.
+    #[cfg(not(unix))]
     {
         FileIdentity {
             first: meta.len(),
