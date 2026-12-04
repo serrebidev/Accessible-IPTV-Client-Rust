@@ -265,6 +265,22 @@ impl SpaceMonitor {
     /// drive actually answered (Python PR #53); drives with no
     /// measurement yet simply wait for the next round.
     /// `measure` runs on the probe threads.
+    /// Drain finished probe results into the measured map,
+    /// stamping each with the moment it landed (Python PR
+    /// #53): freshness is measured from completion, not from
+    /// the launch deadline.
+    fn collect_probe_results(&mut self, now: Instant) {
+        let mut results = self
+            .probe_results
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (dir, result) in results.drain() {
+            self.measured_at.insert(dir.clone(), now);
+            self.measured.insert(dir.clone(), result);
+            self.probes.insert(dir, Probe::Ready);
+        }
+    }
+
     pub fn check_background(
         &mut self,
         recordings: &[SpaceRecording],
@@ -291,17 +307,7 @@ impl SpaceMonitor {
         }
         // Collect finished probes, stamping each with the
         // moment it landed (Python PR #53).
-        {
-            let mut results = self
-                .probe_results
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (dir, result) in results.drain() {
-                self.measured_at.insert(dir.clone(), now);
-                self.measured.insert(dir.clone(), result);
-                self.probes.insert(dir, Probe::Ready);
-            }
-        }
+        self.collect_probe_results(now);
         // Forget destinations no recording uses any more
         // (only once their probe has landed, as in Python).
         let stale: Vec<PathBuf> = self
@@ -733,11 +739,15 @@ mod tests {
         let now = Instant::now();
         let just_completed = now;
         assert!(measurement_is_fresh(just_completed, now));
-        let one_interval_ago = now - Duration::from_secs(POLL_SECONDS);
+        let one_interval_ago = now.checked_sub(Duration::from_secs(POLL_SECONDS)).unwrap();
         assert!(measurement_is_fresh(one_interval_ago, now));
-        let two_intervals_ago = now - Duration::from_secs(2 * POLL_SECONDS);
+        let two_intervals_ago = now
+            .checked_sub(Duration::from_secs(2 * POLL_SECONDS))
+            .unwrap();
         assert!(measurement_is_fresh(two_intervals_ago, now));
-        let older = now - Duration::from_secs(2 * POLL_SECONDS + 1);
+        let older = now
+            .checked_sub(Duration::from_secs(2 * POLL_SECONDS + 1))
+            .unwrap();
         assert!(!measurement_is_fresh(older, now));
     }
 

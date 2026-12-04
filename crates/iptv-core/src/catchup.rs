@@ -30,7 +30,10 @@ pub fn archive_window_days(value: &str) -> Option<i64> {
     if !parsed.is_finite() {
         return None;
     }
-    if parsed > i64::MAX as f64 || parsed < i64::MIN as f64 {
+    // 2^63, exactly representable — the integer range's
+    // edge, without casting i64::MAX/MIN to f64 (which
+    // rounds and trips the precision-loss lint).
+    if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&parsed) {
         return None;
     }
     Some(parsed as i64)
@@ -656,13 +659,16 @@ pub fn resolve_show_url(
 
 #[cfg(test)]
 mod tests {
+    /// One window case: (attrs, `has_catchup`, `in_window`).
+    type WindowCase<'a> = (&'a [(&'a str, &'a str)], bool, bool);
+
     #[test]
     fn archive_window_handles_unusable_numbers() {
         // Python test_m3u_archive_window_handles_unusable_numbers
         // (PR #54): a 3-day-old programme against each window.
         let now = 1_780_000_000_i64;
         let three_days_ago = now - 3 * 86_400;
-        let cases: &[(&[(&str, &str)], bool, bool)] = &[
+        let cases: &[WindowCase] = &[
             // (attrs, has_catchup, in_window)
             (
                 &[("catchup", "default"), ("catchup-days", "inf")],
