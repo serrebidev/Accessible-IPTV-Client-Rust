@@ -527,16 +527,30 @@ pub fn rename_title(
     let path = checked_path(directory, row, active_paths)?;
     let parent = path.parent().unwrap_or(Path::new("."));
     let mut warnings = Vec::new();
-    let mut rows = read_index(parent, true, &mut warnings)?;
-    let entry = serde_json::json!({
-        "title": title,
-        "channel": row.channel,
-        "duration": row.duration,
-        "status": row.status,
-        "size": row.size,
-        "modified_ns": row.modified_ns,
-    });
+    let rows = read_index(parent, true, &mut warnings)?;
     let name = file_name(&path);
+    // Python PR #55: a scan can predate the final metadata
+    // write. Prefer the current index entry when it still
+    // describes the same media; only the title changes.
+    let mut entry = rows
+        .iter()
+        .find(|(key, _)| key == &name)
+        .map(|(_, value)| value.clone())
+        .filter(|current| matches_media(current, row.size, row.modified_ns))
+        .unwrap_or_else(|| {
+            serde_json::json!({
+                "title": title,
+                "channel": row.channel,
+                "duration": row.duration,
+                "status": row.status,
+                "size": row.size,
+                "modified_ns": row.modified_ns,
+            })
+        });
+    if let Some(object) = entry.as_object_mut() {
+        object.insert("title".to_string(), Value::String(title.to_string()));
+    }
+    let mut rows = rows;
     if let Some(slot) = rows.iter_mut().find(|(key, _)| *key == name) {
         slot.1 = entry;
     } else {
@@ -592,9 +606,25 @@ pub fn trash(directory: &Path, row: &LibraryRow, active_paths: &[PathBuf]) -> Re
     let target = trash_root(directory, true)?.join(random_hex());
     fs::create_dir(&target).map_err(|error| error.to_string())?;
     let name = file_name(&path);
+    // Python PR #55: journal the latest index entry when it
+    // still describes the same media (a scan can predate the
+    // final metadata write); the row is the fallback.
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let mut warnings = Vec::new();
+    let latest = read_index(parent, false, &mut warnings)
+        .ok()
+        .and_then(|rows| {
+            rows.into_iter()
+                .find(|(key, _)| key == &name)
+                .map(|(_, value)| value)
+        })
+        .filter(|current| matches_media(current, row.size, row.modified_ns));
     let journal = vec![
         ("file".to_string(), Value::String(name.clone())),
-        ("entry".to_string(), entry_json(row)),
+        (
+            "entry".to_string(),
+            latest.unwrap_or_else(|| entry_json(row)),
+        ),
     ];
     // `_write` writes one JSON object; the manifest's keys are
     // "file" and "entry", not an index — write it directly.
@@ -1345,6 +1375,31 @@ pub struct Outcome<'a> {
     /// `scheduled_start`): a capture that began more than five
     /// seconds after it is partial, however much media it wrote.
     pub scheduled_start: Option<f64>,
+    /// For a catch-up download: the unpadded programme length
+    /// its written media is compared against (Python PR #55:
+    /// `classify` routes catch-up captures through
+    /// `archive_ended_early` instead of the planned-window
+    /// slack). `None` for ordinary recordings.
+    pub catchup_expected_seconds: Option<f64>,
+}
+
+/// Whether a catch-up download ended early (Python PR #55
+/// `recording_outcome.archive_ended_early`): the provider
+/// closed the connection mid-file, so ffmpeg's own media time
+/// falls short of 95% of the unpadded programme length.
+#[must_use]
+pub fn archive_ended_early(
+    stopped_by_user: bool,
+    written_seconds: Option<f64>,
+    expected_seconds: Option<f64>,
+) -> bool {
+    if stopped_by_user {
+        return false;
+    }
+    let (Some(written), Some(expected)) = (written_seconds, expected_seconds) else {
+        return false;
+    };
+    expected.is_finite() && expected > 0.0 && written < expected * 0.95
 }
 
 /// Python `recording_outcome.classify`: nothing produced is
@@ -1379,6 +1434,19 @@ pub fn classify_outcome(outcome: &Outcome<'_>) -> &'static str {
     if outcome.exit_code != 0 {
         return "partial";
     }
+    // Python PR #55: a catch-up download is judged against the
+    // unpadded programme length, not the padded planned window.
+    if outcome.catchup_expected_seconds.is_some() {
+        return if archive_ended_early(
+            outcome.stopped_by_user,
+            outcome.written_seconds,
+            outcome.catchup_expected_seconds,
+        ) {
+            "partial"
+        } else {
+            "completed"
+        };
+    }
     // PR #46: a capture that started more than five seconds
     // after its scheduled start missed the beginning of the
     // window — partial even when the media it wrote looks long
@@ -1407,6 +1475,14 @@ pub fn classify_outcome(outcome: &Outcome<'_>) -> &'static str {
         }
     }
     "completed"
+}
+
+/// Whether an index entry still describes this exact file
+/// (Python PR #55 `_matches_media`): same size and same
+/// modification stamp.
+fn matches_media(entry: &Value, size: u64, modified_ns: i64) -> bool {
+    entry.get("size").and_then(Value::as_u64) == Some(size)
+        && entry.get("modified_ns").and_then(Value::as_i64) == Some(modified_ns)
 }
 
 /// What `remember` needs about a finished recording (Python's
@@ -1457,6 +1533,7 @@ pub fn remember(input: &RememberInput) -> Result<(), String> {
             started_at: None,
             ended_at: None,
             scheduled_start: None,
+            catchup_expected_seconds: None,
         })
         .to_string()
     });
@@ -1464,7 +1541,7 @@ pub fn remember(input: &RememberInput) -> Result<(), String> {
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let title = {
+    let mut title = {
         let cleaned = safe_title(&input.title);
         if cleaned.is_empty() {
             stem
@@ -1472,6 +1549,33 @@ pub fn remember(input: &RememberInput) -> Result<(), String> {
             cleaned
         }
     };
+    let parent = path.parent().unwrap_or(Path::new("."));
+    let lock = lock_for(parent);
+    let _guard = lock.lock().unwrap();
+    let mut warnings = Vec::new();
+    let mut rows = read_index(parent, true, &mut warnings)?;
+    let name = file_name(path);
+    // Python PR #55: the file becomes visible before the watcher
+    // writes its metadata, so a title the user saved in that
+    // interval survives — when the previous entry still
+    // describes this exact file (same size and stamp), its
+    // title wins over the capture's own.
+    if let Some(previous) = rows
+        .iter()
+        .find(|(key, _)| key == &name)
+        .map(|(_, value)| value)
+    {
+        if matches_media(previous, metadata.len(), modified_ns(&metadata)) {
+            let kept = previous
+                .get("title")
+                .and_then(Value::as_str)
+                .map(local_title)
+                .unwrap_or_default();
+            if !kept.is_empty() {
+                title = kept;
+            }
+        }
+    }
     let entry = serde_json::json!({
         "title": title,
         "channel": safe_title(&input.channel_name),
@@ -1480,12 +1584,6 @@ pub fn remember(input: &RememberInput) -> Result<(), String> {
         "modified_ns": modified_ns(&metadata),
         "status": status,
     });
-    let parent = path.parent().unwrap_or(Path::new("."));
-    let lock = lock_for(parent);
-    let _guard = lock.lock().unwrap();
-    let mut warnings = Vec::new();
-    let mut rows = read_index(parent, true, &mut warnings)?;
-    let name = file_name(path);
     rows.retain(|(key, _)| key != &name);
     rows.push((name, entry));
     if rows.len() > 10_000 {
@@ -1949,6 +2047,7 @@ mod tests {
                 started_at: None,
                 ended_at: None,
                 scheduled_start: None,
+                catchup_expected_seconds: None,
             })
         };
         // PR #46: a start more than five seconds after the
@@ -1966,6 +2065,7 @@ mod tests {
             started_at: Some(1020.0),
             ended_at: Some(1060.0),
             scheduled_start: Some(1000.0),
+            catchup_expected_seconds: None,
         });
         assert_eq!(late, "partial");
         let on_time = classify_outcome(&Outcome {
@@ -1979,6 +2079,7 @@ mod tests {
             started_at: Some(1020.0),
             ended_at: Some(1060.0),
             scheduled_start: Some(1017.0),
+            catchup_expected_seconds: None,
         });
         assert_eq!(on_time, "completed");
         assert_eq!(c(false, true, "user", true, 0, None, None), "failed");
@@ -2068,6 +2169,116 @@ mod tests {
         .unwrap();
         assert_eq!(scan_one(&dir).status, "stopped");
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn remember_keeps_a_title_saved_for_the_same_file() {
+        // Python PR #55: the file becomes visible before the
+        // watcher writes its metadata — a rename in that
+        // interval survives the watcher's own index write.
+        let dir = temp_dir("remember-title");
+        let out = media_file(&dir, "rec.ts", b"recorded");
+        let input = |title: &str| RememberInput {
+            out_path: out.clone(),
+            title: title.to_string(),
+            channel_name: "Chan One".to_string(),
+            media_seconds: Some(120.0),
+            outcome: None,
+            produced: true,
+            stopped_by_user: false,
+            stop_reason: String::new(),
+            interrupted: false,
+            exit_code: 0,
+            planned_seconds: Some(120.0),
+        };
+        remember(&input("Capture Title")).unwrap();
+        let row = scan_one(&dir);
+        rename_title(&dir, &row, "User Title", &[]).unwrap();
+        // The watcher's late metadata write for the SAME file
+        // keeps the user's title.
+        remember(&input("Capture Title")).unwrap();
+        assert_eq!(scan_one(&dir).title, "User Title");
+        // A changed file is a different recording: the new
+        // capture's title applies again.
+        fs::write(&out, b"recorded-more").unwrap();
+        remember(&input("Capture Title")).unwrap();
+        assert_eq!(scan_one(&dir).title, "Capture Title");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rename_and_trash_prefer_the_current_index_entry() {
+        // Python PR #55: a scan can predate the final metadata
+        // write; rename and trash work from the current entry
+        // when it still describes the same media.
+        let dir = temp_dir("latest-entry");
+        let media = media_file(&dir, "show.ts", b"media-bytes");
+        remember(&RememberInput {
+            out_path: media.clone(),
+            title: "Show".to_string(),
+            channel_name: "Chan One".to_string(),
+            media_seconds: Some(120.0),
+            outcome: None,
+            produced: true,
+            stopped_by_user: false,
+            stop_reason: String::new(),
+            interrupted: false,
+            exit_code: 0,
+            planned_seconds: Some(120.0),
+        })
+        .unwrap();
+        let stale = scan_one(&dir);
+        // The final metadata lands after the scan: same file,
+        // richer entry.
+        let metadata = fs::metadata(&media).unwrap();
+        let index = serde_json::json!({
+            "show.ts": {
+                "title": "Show", "channel": "Chan Two", "status": "completed",
+                "duration": 222.0, "size": metadata.len(),
+                "modified_ns": modified_ns(&metadata),
+            }
+        });
+        fs::write(dir.join(INDEX_NAME), serde_json::to_string(&index).unwrap()).unwrap();
+        rename_title(&dir, &stale, "Renamed", &[]).unwrap();
+        let row = scan_one(&dir);
+        assert_eq!(row.title, "Renamed");
+        assert_eq!(row.channel, "Chan Two");
+        assert_eq!(row.duration, Some(222.0));
+        // Trash journals the latest entry too.
+        trash(&dir, &stale, &[]).unwrap();
+        let trashed = scan_trash(&dir, &|| false, &mut Vec::new()).unwrap();
+        assert_eq!(trashed.len(), 1);
+        assert_eq!(trashed[0].channel, "Chan Two");
+        assert_eq!(trashed[0].duration, Some(222.0));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn classify_outcome_judges_catchup_against_the_programme_length() {
+        // Python PR #55: a catch-up download is partial below
+        // 95% of the unpadded programme length and completed
+        // at or above it, whatever the padded planned window
+        // says; a user stop is never an early end.
+        let outcome = |written: Option<f64>, stopped: bool| Outcome {
+            produced: true,
+            interrupted: false,
+            stop_reason: "",
+            stopped_by_user: stopped,
+            exit_code: 0,
+            written_seconds: written,
+            planned_seconds: Some(4000.0),
+            started_at: None,
+            ended_at: None,
+            scheduled_start: None,
+            catchup_expected_seconds: Some(1000.0),
+        };
+        assert_eq!(classify_outcome(&outcome(Some(940.0), false)), "partial");
+        assert_eq!(classify_outcome(&outcome(Some(950.0), false)), "completed");
+        assert_eq!(classify_outcome(&outcome(Some(1200.0), false)), "completed");
+        assert_eq!(classify_outcome(&outcome(None, false)), "completed");
+        assert!(archive_ended_early(false, Some(10.0), Some(100.0)));
+        assert!(!archive_ended_early(true, Some(10.0), Some(100.0)));
+        assert!(!archive_ended_early(false, Some(10.0), Some(f64::INFINITY)));
     }
 
     #[test]

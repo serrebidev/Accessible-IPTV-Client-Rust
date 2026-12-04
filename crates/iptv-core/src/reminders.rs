@@ -564,7 +564,7 @@ pub fn next_pending_delivery<S: std::hash::BuildHasher>(
 /// `acknowledge`): only a Scheduled or Ready row changes, so a
 /// reminder is never acknowledged twice. Returns whether a row
 /// changed.
-pub fn acknowledge(rows: &mut [Reminder], id: &str) -> bool {
+pub fn acknowledge(rows: &mut [Reminder], id: &str, expected: Option<&Reminder>) -> bool {
     let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
         return false;
     };
@@ -572,6 +572,12 @@ pub fn acknowledge(rows: &mut [Reminder], id: &str) -> bool {
         row.status,
         ReminderStatus::Scheduled | ReminderStatus::Ready
     ) {
+        return false;
+    }
+    // Python PR #55: an alert answer applies only to the row
+    // the alert showed — a row edited since must not be
+    // acknowledged under the old snapshot.
+    if expected.is_some_and(|snapshot| snapshot != row) {
         return false;
     }
     row.status = ReminderStatus::Notified;
@@ -672,7 +678,13 @@ pub fn snooze(
 /// poll treats scheduled rows in their window as due without
 /// promoting, so both states count as due here. Returns
 /// whether a row changed.
-pub fn save_alert_choice(rows: &mut [Reminder], id: &str, target: i64, now: i64) -> bool {
+pub fn save_alert_choice(
+    rows: &mut [Reminder],
+    id: &str,
+    target: i64,
+    now: i64,
+    expected: Option<&Reminder>,
+) -> bool {
     let Some(row) = rows.iter_mut().find(|row| row.id == id) else {
         return false;
     };
@@ -680,6 +692,12 @@ pub fn save_alert_choice(rows: &mut [Reminder], id: &str, target: i64, now: i64)
         row.status,
         ReminderStatus::Scheduled | ReminderStatus::Ready
     ) {
+        return false;
+    }
+    // Python PR #55: the choice respects subsequent edits —
+    // a row that changed since the alert was shown keeps its
+    // new state instead of the stale answer.
+    if expected.is_some_and(|snapshot| snapshot != row) {
         return false;
     }
     if row.end <= now {
@@ -1186,15 +1204,27 @@ mod tests {
         // Each id was delivered exactly once.
         let unique: std::collections::HashSet<&String> = delivered.iter().collect();
         assert_eq!(unique.len(), 3);
+        // Python PR #55: an alert answer applies only to the
+        // row the alert showed. A row edited since (here: a
+        // retitle) refuses the stale snapshot for both the
+        // acknowledge and the alert choice, and accepts the
+        // current row as its own snapshot.
+        let shown = rows[0].clone();
+        let mut edited = rows.clone();
+        edited[0].title = "Retitled".to_string();
+        assert!(!acknowledge(&mut edited, &ids[0], Some(&shown)));
+        assert_eq!(edited[0].status, ReminderStatus::Scheduled);
+        let current = edited[0].clone();
+        assert!(acknowledge(&mut edited, &ids[0], Some(&current)));
         // After acknowledging all three, nothing delivers again,
         // even with an empty seen set.
         for id in &ids {
-            assert!(acknowledge(&mut rows, id));
+            assert!(acknowledge(&mut rows, id, None));
         }
         assert!(rows
             .iter()
             .all(|row| row.status == ReminderStatus::Notified));
-        assert!(!acknowledge(&mut rows, &ids[0]));
+        assert!(!acknowledge(&mut rows, &ids[0], None));
         let empty: std::collections::HashSet<String> = std::collections::HashSet::new();
         assert!(next_pending_delivery(&rows, &empty, due_now).is_none());
     }
@@ -1321,24 +1351,42 @@ mod tests {
     #[test]
     fn save_alert_choice_rearms_expires_or_leaves_due() {
         let now = 1_000_000;
+        // Python PR #55: a stale snapshot refuses the choice.
+        let mut rows = vec![due_row(now)];
+        let mut stale = due_row(now);
+        stale.title = "Retitled".to_string();
+        assert!(!save_alert_choice(
+            &mut rows,
+            "abc",
+            now + 300,
+            now,
+            Some(&stale)
+        ));
+        assert_eq!(rows[0].notify_at, None);
         // A valid target re-arms as scheduled at the target.
         let mut rows = vec![due_row(now)];
-        assert!(save_alert_choice(&mut rows, "abc", now + 300, now));
+        assert!(save_alert_choice(&mut rows, "abc", now + 300, now, None));
         assert_eq!(rows[0].status, ReminderStatus::Scheduled);
         assert_eq!(rows[0].notify_at, Some(now + 300));
         // A target already past leaves the row due and unchanged.
         let mut rows = vec![due_row(now)];
-        assert!(!save_alert_choice(&mut rows, "abc", now - 5, now));
+        assert!(!save_alert_choice(&mut rows, "abc", now - 5, now, None));
         assert_eq!(rows[0].status, ReminderStatus::Ready);
         assert_eq!(rows[0].notify_at, None);
         // Past the end, the row expires.
         let mut rows = vec![due_row(now)];
-        assert!(save_alert_choice(&mut rows, "abc", now + 300, now + 8000));
+        assert!(save_alert_choice(
+            &mut rows,
+            "abc",
+            now + 300,
+            now + 8000,
+            None
+        ));
         assert_eq!(rows[0].status, ReminderStatus::Expired);
         // A notified row never changes.
         let mut rows = vec![due_row(now)];
         rows[0].status = ReminderStatus::Notified;
-        assert!(!save_alert_choice(&mut rows, "abc", now + 300, now));
+        assert!(!save_alert_choice(&mut rows, "abc", now + 300, now, None));
     }
 
     #[test]

@@ -4495,9 +4495,7 @@ msgstr "لم يبلّغ الخادم عن أي تفاصيل للحساب."
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"تعذّر حفظ الإعدادات. تحقّق من المساحة الخالية وأذونات الكتابة، ثم حاول مجددًا."
-
+msgstr "تعذّر حفظ الإعدادات. تحقّق من المساحة الخالية وأذونات الكتابة، ثم حاول مجددًا."
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "أرسل البث بيانات تعذّرت قراءتها."

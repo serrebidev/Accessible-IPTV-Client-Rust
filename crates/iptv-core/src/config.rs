@@ -476,6 +476,11 @@ impl Config {
         self.values.insert(key.to_string(), value);
     }
 
+    /// Remove an arbitrary key (the revert path of a checked save).
+    pub fn remove_value(&mut self, key: &str) {
+        self.values.remove(key);
+    }
+
     #[must_use]
     pub fn value(&self, key: &str) -> Option<&Value> {
         self.values.get(key)

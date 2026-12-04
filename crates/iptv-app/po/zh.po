@@ -4449,7 +4449,6 @@ msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
 msgstr "无法保存设置。请检查可用空间和写入权限，然后重试。"
-
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "串流发送了无法读取的数据。"
