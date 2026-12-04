@@ -401,8 +401,59 @@ pub fn parse_cues(text: &str, format_hint: &str) -> Vec<Cue> {
     cues
 }
 
+/// The double-acute bytes (Python PR #53): in Windows-1250
+/// they are Ő/Ű/ő/ű, in Windows-1252 the Western accents
+/// Õ/Û/õ/û — the ambiguity the Hungarian second opinion
+/// exists to resolve.
+const HUNGARIAN_DOUBLE_ACUTES: [u8; 4] = [0xD5, 0xDB, 0xF5, 0xFB];
+
+/// Windows-1250 decode table for bytes 0x80..=0xFF (the
+/// WHATWG index; undefined slots decode as the replacement
+/// character, as Python's `errors="replace"` does).
+const CP1250_HIGH: [char; 128] = [
+    '\u{20AC}', '\u{FFFD}', '\u{201A}', '\u{FFFD}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{FFFD}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{015A}', '\u{0164}', '\u{017D}', '\u{0179}',
+    '\u{FFFD}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{FFFD}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{015B}', '\u{0165}', '\u{017E}', '\u{017A}',
+    '\u{00A0}', '\u{02C7}', '\u{02D8}', '\u{0141}', '\u{00A4}', '\u{0104}', '\u{00A6}', '\u{00A7}',
+    '\u{00A8}', '\u{00A9}', '\u{015E}', '\u{00AB}', '\u{00AC}', '\u{00AD}', '\u{00AE}', '\u{017B}',
+    '\u{00B0}', '\u{00B1}', '\u{02DB}', '\u{0142}', '\u{00B4}', '\u{00B5}', '\u{00B6}', '\u{00B7}',
+    '\u{00B8}', '\u{0105}', '\u{015F}', '\u{00BB}', '\u{013D}', '\u{02DD}', '\u{013E}', '\u{017C}',
+    '\u{0154}', '\u{00C1}', '\u{00C2}', '\u{0102}', '\u{00C4}', '\u{0139}', '\u{0106}', '\u{00C7}',
+    '\u{010C}', '\u{00C9}', '\u{0118}', '\u{00CB}', '\u{011A}', '\u{00CD}', '\u{00CE}', '\u{010E}',
+    '\u{0110}', '\u{0143}', '\u{0147}', '\u{00D3}', '\u{00D4}', '\u{0150}', '\u{00D6}', '\u{00D7}',
+    '\u{0158}', '\u{016E}', '\u{00DA}', '\u{0170}', '\u{00DC}', '\u{00DD}', '\u{0162}', '\u{00DF}',
+    '\u{0155}', '\u{00E1}', '\u{00E2}', '\u{0103}', '\u{00E4}', '\u{013A}', '\u{0107}', '\u{00E7}',
+    '\u{010D}', '\u{00E9}', '\u{0119}', '\u{00EB}', '\u{011B}', '\u{00ED}', '\u{00EE}', '\u{010F}',
+    '\u{0111}', '\u{0144}', '\u{0148}', '\u{00F3}', '\u{00F4}', '\u{0151}', '\u{00F6}', '\u{00F7}',
+    '\u{0159}', '\u{016F}', '\u{00FA}', '\u{0171}', '\u{00FC}', '\u{00FD}', '\u{0163}', '\u{02D9}',
+];
+
+/// Decode raw subtitle bytes as Windows-1250 (bytes below
+/// 0x80 are ASCII; the rest come from the table above).
+fn decode_cp1250(raw: &[u8]) -> String {
+    raw.iter()
+        .map(|byte| {
+            if *byte < 0x80 {
+                *byte as char
+            } else {
+                CP1250_HIGH[usize::from(*byte) - 0x80]
+            }
+        })
+        .collect()
+}
+
 /// Decode raw subtitle bytes honoring BOMs (UTF-32/16 before UTF-8).
-fn decode_bytes(raw: &[u8]) -> String {
+/// `language_pref` is the stored language preference
+/// (`"automatic"` resolves to the system language): when the
+/// bytes are not valid UTF-8 and the UI language is Hungarian
+/// and a double-acute byte is present, the file is read as
+/// Windows-1250 (Python PR #53). Rust has no encoding
+/// detector, so the double-acute marker is the whole second
+/// opinion — a Western file that happens to carry one under a
+/// Hungarian UI decodes those bytes as Hungarian, and other
+/// legacy encodings still fall back to lossy UTF-8.
+fn decode_bytes(raw: &[u8], language_pref: &str) -> String {
     if raw.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || raw.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
         let little = raw[0] == 0xFF;
         let units: Vec<u32> = raw[4..]
@@ -436,22 +487,37 @@ fn decode_bytes(raw: &[u8]) -> String {
             .map(|r| r.unwrap_or('\u{fffd}'))
             .collect();
     }
+    if let Ok(text) = std::str::from_utf8(raw) {
+        return text.to_string();
+    }
+    let hungarian = crate::i18n::resolve_candidates(language_pref)
+        .and_then(|candidates| candidates.into_iter().next())
+        .is_some_and(|language| language == "hu");
+    if hungarian
+        && raw
+            .iter()
+            .any(|byte| HUNGARIAN_DOUBLE_ACUTES.contains(byte))
+    {
+        return decode_cp1250(raw);
+    }
     String::from_utf8_lossy(raw).to_string()
 }
 
 /// Parse a subtitle file (port of `load`): the size cap is enforced
-/// while reading, and decoding follows the BOM.
+/// while reading, and decoding follows the BOM. `language_pref`
+/// is the stored language preference, used only for the
+/// Hungarian Windows-1250 second opinion.
 ///
 /// # Errors
 ///
 /// Returns the OS error for unreadable files and the reference's
 /// message for oversized ones.
-pub fn load_cues(path: &Path) -> Result<Vec<Cue>, String> {
+pub fn load_cues(path: &Path, language_pref: &str) -> Result<Vec<Cue>, String> {
     let raw = std::fs::read(path).map_err(|e| e.to_string())?;
     if raw.len() > MAX_FILE_BYTES {
         return Err("subtitle file too large".to_string());
     }
-    let text = decode_bytes(&raw);
+    let text = decode_bytes(&raw, language_pref);
     let hint = path
         .extension()
         .and_then(|e| e.to_str())
@@ -566,6 +632,59 @@ impl ReviewCursor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_temp(name: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "iptv-sub-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::write(&path, bytes).expect("temp subtitle");
+        path
+    }
+
+    #[test]
+    fn hungarian_legacy_file_decodes_windows_1250() {
+        // Python test_hungarian_legacy_file_with_weak_detection
+        // (PR #53): "Ő is eljött." as cp1250 bytes under a
+        // Hungarian UI reads as Hungarian, not replacement
+        // characters.
+        let body = b"1\n00:00:01,000 --> 00:00:03,000\n\xd5 is elj\xf6tt.\n";
+        let path = write_temp("hu", body);
+        let cues = load_cues(&path, "hu").expect("load");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            cues,
+            vec![Cue {
+                start: 1000,
+                end: 3000,
+                text: "Ő is eljött.".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn hungarian_second_opinion_needs_the_hungarian_ui() {
+        // The same bytes under an English UI keep the lossy
+        // UTF-8 fallback: the cp1250 reading is Hungarian-only.
+        let body = b"1\n00:00:01,000 --> 00:00:03,000\n\xd5 is elj\xf6tt.\n";
+        let path = write_temp("en", body);
+        let cues = load_cues(&path, "en").expect("load");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cues.len(), 1);
+        assert_ne!(cues[0].text, "Ő is eljött.");
+    }
+
+    #[test]
+    fn valid_utf8_is_untouched_by_the_second_opinion() {
+        let body = "1\n00:00:01,000 --> 00:00:03,000\nŐ is eljött.\n";
+        let path = write_temp("utf8", body.as_bytes());
+        let cues = load_cues(&path, "hu").expect("load");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cues[0].text, "Ő is eljött.");
+    }
 
     fn three_cues() -> Vec<Cue> {
         vec![

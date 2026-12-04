@@ -109,17 +109,20 @@ impl PendingSeek {
         }
     }
 
-    /// Python `outcome`: a different generation is stale; a
-    /// position within one second of the target is done (the
-    /// tolerance accommodates keyframe timing without silently
-    /// accepting an ignored jump); eight seconds without
-    /// landing is failed; anything else is still pending.
+    /// Python `outcome` (PR #53): a different generation is
+    /// stale; a position is done when it covers the target
+    /// within the keyframe tolerance — one second for long
+    /// seeks, half the requested distance for short ones, so
+    /// the old clock cannot look like a successful landing;
+    /// a negative position is never a landing. Eight seconds
+    /// without landing is failed; anything else is pending.
     #[must_use]
     pub fn outcome(&self, generation: u64, position: i64, now: Instant) -> SeekOutcome {
         if generation != self.generation {
             return SeekOutcome::Stale;
         }
-        if (position - self.target).abs() <= 1000 {
+        let tolerance = 1000_i64.min((self.target - self.origin).abs() / 2);
+        if position >= 0 && (position - self.target).abs() <= tolerance {
             return SeekOutcome::Done;
         }
         if now.duration_since(self.started) >= Duration::from_secs(8) {
@@ -213,5 +216,23 @@ mod tests {
         );
         let later = seek.started + Duration::from_secs(9);
         assert_eq!(seek.outcome(3, 10_000, later), SeekOutcome::Failed);
+    }
+
+    #[test]
+    fn short_seek_waits_for_the_clock_to_move_toward_the_target() {
+        // Python test_seek_clamps_and_confirms_actual_clock (PR
+        // #53): a short seek's tolerance is half the requested
+        // distance, and a negative position never lands.
+        let restart = PendingSeek::new(1, 0, 10_000);
+        let soon = restart.started + Duration::from_secs(1);
+        let late = restart.started + Duration::from_secs(8);
+        assert_eq!(restart.outcome(1, -1, soon), SeekOutcome::Pending);
+        assert_eq!(restart.outcome(1, -1, late), SeekOutcome::Failed);
+        assert_eq!(restart.outcome(1, 0, soon), SeekOutcome::Done);
+        let forward = PendingSeek::new(1, 30_000, 29_400);
+        assert_eq!(forward.outcome(1, 29_500, soon), SeekOutcome::Pending);
+        assert_eq!(forward.outcome(1, 30_100, soon), SeekOutcome::Done);
+        let still = PendingSeek::new(1, 0, 0);
+        assert_eq!(still.outcome(1, 0, soon), SeekOutcome::Done);
     }
 }

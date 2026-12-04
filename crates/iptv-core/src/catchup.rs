@@ -15,16 +15,34 @@ fn attr<'a>(channel: &'a Channel, key: &str) -> &'a str {
         .map_or("", String::as_str)
 }
 
+/// The largest archive window Python's `timedelta` can hold
+/// (Python PR #54 clamps to `timedelta.max.days`).
+pub const MAX_ARCHIVE_DAYS: i64 = 999_999_999;
+
+/// Port of `_archive_window_days` (Python PR #54): a plain
+/// number of days, or `None` when the value is unusable —
+/// non-numeric, non-finite (`inf`/`nan`), or too large for
+/// the integer range.
 #[allow(clippy::cast_possible_truncation)] // Python int(float()) truncates identically
-fn parse_days(value: &str) -> Option<i64> {
+#[must_use]
+pub fn archive_window_days(value: &str) -> Option<i64> {
     let parsed: f64 = value.trim().parse().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+    // 2^63, exactly representable — the integer range's
+    // edge, without casting i64::MAX/MIN to f64 (which
+    // rounds and trips the precision-loss lint).
+    if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&parsed) {
+        return None;
+    }
     Some(parsed as i64)
 }
 
 /// The M3U `timeshift="N"` archive window in days, when positive.
 #[must_use]
 pub fn positive_timeshift_days(channel: &Channel) -> Option<i64> {
-    let days = parse_days(attr(channel, "timeshift"))?;
+    let days = archive_window_days(attr(channel, "timeshift"))?;
     (days > 0).then_some(days)
 }
 
@@ -71,16 +89,22 @@ fn is_truthy(value: &str) -> bool {
     matches!(value.trim().to_lowercase().as_str(), "1" | "true" | "yes")
 }
 
-/// Port of `_within_catchup_window`: no stated window means no limit, and
-/// an unparseable window is not a reason to refuse.
+/// Port of `_within_catchup_window` (Python PR #54): no stated
+/// window means no limit, and an unparseable window is not a
+/// reason to refuse. `catchup-days` is read first — a zero is
+/// a real zero-day window, not a fall-through to `timeshift` —
+/// and the span is clamped to zero at the low end and
+/// [`MAX_ARCHIVE_DAYS`] at the high end, so neither a negative
+/// nor an enormous window can invert or overflow the check.
 #[must_use]
 pub fn within_catchup_window(channel: &Channel, start: i64, now: i64) -> bool {
-    let days =
-        parse_days(attr(channel, "catchup-days")).or_else(|| positive_timeshift_days(channel));
+    let days = archive_window_days(attr(channel, "catchup-days"))
+        .or_else(|| positive_timeshift_days(channel));
     let Some(days) = days else {
         return true;
     };
-    start >= now - days * 86_400
+    let span = days.clamp(0, MAX_ARCHIVE_DAYS);
+    now - start <= span * 86_400
 }
 
 /// The wall-clock reading of an instant on the provider's archive clock:
@@ -635,6 +659,67 @@ pub fn resolve_show_url(
 
 #[cfg(test)]
 mod tests {
+    /// One window case: (attrs, `has_catchup`, `in_window`).
+    type WindowCase<'a> = (&'a [(&'a str, &'a str)], bool, bool);
+
+    #[test]
+    fn archive_window_handles_unusable_numbers() {
+        // Python test_m3u_archive_window_handles_unusable_numbers
+        // (PR #54): a 3-day-old programme against each window.
+        let now = 1_780_000_000_i64;
+        let three_days_ago = now - 3 * 86_400;
+        let cases: &[WindowCase] = &[
+            // (attrs, has_catchup, in_window)
+            (
+                &[("catchup", "default"), ("catchup-days", "inf")],
+                true,
+                true,
+            ),
+            (
+                &[
+                    ("catchup", "default"),
+                    ("catchup-days", "inf"),
+                    ("timeshift", "2"),
+                ],
+                true,
+                false,
+            ),
+            (
+                &[("catchup", "default"), ("catchup-days", "1000000000")],
+                true,
+                true,
+            ),
+            (&[("catchup", "default"), ("catchup-days", "4")], true, true),
+            (
+                &[("catchup", "default"), ("catchup-days", "0")],
+                true,
+                false,
+            ),
+            (&[("timeshift", "inf")], false, true),
+        ];
+        for (attrs, supported, in_window) in cases {
+            let chan = channel("https://test.teleelevidenie.com/live.ts", attrs);
+            assert_eq!(
+                channel_has_catchup(&chan),
+                *supported,
+                "catchup support for {attrs:?}"
+            );
+            assert_eq!(
+                within_catchup_window(&chan, three_days_ago, now),
+                *in_window,
+                "window for {attrs:?}"
+            );
+        }
+        // The parser itself: non-finite and overflowing values
+        // are unusable, a plain number parses.
+        assert_eq!(archive_window_days("inf"), None);
+        assert_eq!(archive_window_days("nan"), None);
+        assert_eq!(archive_window_days("1e30"), None);
+        assert_eq!(archive_window_days("junk"), None);
+        assert_eq!(archive_window_days("4"), Some(4));
+        assert_eq!(archive_window_days("4.9"), Some(4));
+    }
+
     #[test]
     fn retryable_failures_match_python() {
         // Retryable markers from `_CATCHUP_RETRYABLE_RE`.

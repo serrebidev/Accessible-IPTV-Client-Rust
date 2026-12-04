@@ -5592,3 +5592,6 @@ msgstr "Program rehberi kÄ±smen iÃ§e aktarÄ±ldÄ±"
 
 msgid "The EPG import loaded {loaded} of {total} sources. The programme guide may be incomplete."
 msgstr "{total} kaynaÄÄ±n {loaded} tanesi iÃ§e aktarÄ±ldÄ±. Program rehberi eksik olabilir."
+
+msgid "No usable download file was created.\n{path}"
+msgstr "Kullanılabilir bir indirme dosyası oluşturulamadı.\n{path}"

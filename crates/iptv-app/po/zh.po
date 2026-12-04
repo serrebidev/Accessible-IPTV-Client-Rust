@@ -5461,3 +5461,6 @@ msgstr "é¨åå¯¼å¥èç®æå"
 
 msgid "The EPG import loaded {loaded} of {total} sources. The programme guide may be incomplete."
 msgstr "å·²å¯¼å¥ {total} ä¸ªæ¥æºä¸­ç {loaded} ä¸ªãèç®æåå¯è½ä¸å®æ´ã"
+
+msgid "No usable download file was created.\n{path}"
+msgstr "未生成可用的下载文件。\n{path}"

@@ -5723,3 +5723,6 @@ msgstr "A műsorújság importálása csak részben sikerült"
 
 msgid "The EPG import loaded {loaded} of {total} sources. The programme guide may be incomplete."
 msgstr "Az importálás {total} forrás közül {loaded} esetében sikerült. A műsorújság hiányos lehet."
+
+msgid "No usable download file was created.\n{path}"
+msgstr "A letöltés során nem jött létre használható fájl.\n{path}"

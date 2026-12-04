@@ -5637,3 +5637,6 @@ msgstr "ImportaÃ§Ã£o parcial do guia de programaÃ§Ã£o"
 
 msgid "The EPG import loaded {loaded} of {total} sources. The programme guide may be incomplete."
 msgstr "Foram importadas {loaded} de {total} fontes. O guia de programaÃ§Ã£o poderÃ¡ estar incompleto."
+
+msgid "No usable download file was created.\n{path}"
+msgstr "A transferência não produziu um ficheiro utilizável.\n{path}"

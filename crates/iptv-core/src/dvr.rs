@@ -1898,6 +1898,13 @@ pub fn next_weekday_job_from<Tz: chrono::TimeZone>(
     let (original, original_fold) =
         local_wall(tz, job.start_ts + ts_f64(pre)).ok_or_else(invalid)?;
     let (end, end_fold) = local_wall(tz, job.stop_ts - ts_f64(post)).ok_or_else(invalid)?;
+    let duration = (job.stop_ts - ts_f64(post)) - (job.start_ts + ts_f64(pre));
+    // Python PR #54: a recording can end in the second copy of
+    // a repeated hour, with an earlier (or identical) wall
+    // time. Ordinary dates cannot repeat that pair, so when
+    // the wall end is not after the wall start, the end is the
+    // start plus the elapsed duration.
+    let crosses_fold = end <= original && duration > 0.0;
     let [pre_minutes, post_minutes] = job.future_padding.unwrap_or([pre / 60, post / 60]);
     let (pre, post) = (pre_minutes * 60, post_minutes * 60);
     let offset = (end.date() - original.date()).num_days();
@@ -1924,12 +1931,25 @@ pub fn next_weekday_job_from<Tz: chrono::TimeZone>(
         ) else {
             continue;
         };
-        let (a, b) = (local_candidates(tz, starts), local_candidates(tz, ends));
-        if a.is_empty() || b.is_empty() {
+        let candidates = local_candidates(tz, starts);
+        if candidates.is_empty() {
             continue;
         }
-        let start = a[original_fold.min(a.len() - 1)] + i64::from(original.second()) - pre;
-        let stop = b[end_fold.min(b.len() - 1)] + i64::from(end.second()) + post;
+        let programme_start =
+            candidates[original_fold.min(candidates.len() - 1)] + i64::from(original.second());
+        let programme_end = if crosses_fold {
+            #[allow(clippy::cast_possible_truncation)] // whole seconds
+            let elapsed = duration as i64;
+            programme_start + elapsed
+        } else {
+            let ends = local_candidates(tz, ends);
+            if ends.is_empty() {
+                continue;
+            }
+            ends[end_fold.min(ends.len() - 1)] + i64::from(end.second())
+        };
+        let start = programme_start - pre;
+        let stop = programme_end + post;
         let (start_f, stop_f) = (ts_f64(start), ts_f64(stop));
         if start_f <= previous_start
             || stop_f <= now
@@ -2410,6 +2430,33 @@ mod tests {
         let next = next_time_occurrence(&job, job.stop_ts, &BUDAPEST).unwrap();
         assert_eq!(next.start_ts, utc("2026-10-25T00:30:00Z"));
         assert_eq!(next.stop_ts, utc("2026-10-25T02:00:00Z"));
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // whole-second schedule values are exact in f64
+    fn autumn_fold_recording_persists() {
+        // Python test_autumn_fold_recording_persists (PR #54):
+        // a Sunday 02:50 (first copy) to 02:10 (second copy)
+        // recording lasts 20 elapsed minutes. The next Sunday
+        // has no fold, so the successor ends 20 minutes after
+        // it starts — not at the 02:10 wall time, which would
+        // end before it starts.
+        let mut job = recurring(
+            "weekdays",
+            "2026-10-25T00:50:00Z",
+            "2026-10-25T01:10:00Z",
+            5,
+            7,
+        );
+        job.weekdays = Some(vec![6]);
+        let now = utc("2026-10-25T01:10:01Z");
+        let next = next_weekday_job(&job, now, &[6], false, &BUDAPEST)
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.start_ts, utc("2026-11-01T01:45:00Z"));
+        assert_eq!(next.stop_ts, utc("2026-11-01T02:17:00Z"));
+        assert_eq!(next.start_at, "2026-11-01T01:50:00+00:00");
+        assert_eq!(next.end_at, "2026-11-01T02:10:00+00:00");
     }
 
     #[test]

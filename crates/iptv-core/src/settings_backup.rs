@@ -300,6 +300,13 @@ pub fn validate_bundle(bundle: &serde_json::Value, now: f64) -> Result<serde_jso
         .ok_or_else(bad)?;
     let mut ids = std::collections::BTreeSet::new();
     for job in jobs.iter_mut() {
+        // Python PR #54: a legacy numeric id is the same
+        // recording as its string form — normalize it before
+        // any check, so `42` and `"42"` also collide in the
+        // duplicate test below.
+        if let Some(number) = job.get("id").and_then(Value::as_i64).filter(|n| *n != 0) {
+            job["id"] = Value::String(number.to_string());
+        }
         let map = job.as_object().ok_or_else(bad)?;
         let id = map.get("id").and_then(Value::as_str).ok_or_else(bad)?;
         let status = map.get("status").and_then(Value::as_str).ok_or_else(bad)?;
@@ -669,11 +676,24 @@ fn restored_jobs(value: &serde_json::Value, now: f64) -> Result<Vec<serde_json::
             && job.status == crate::dvr::STATUS_MISSED
             && crate::dvr::TIME_REPEATS.contains(&job.repeat.as_str())
         {
-            let next = crate::dvr::next_time_occurrence_after(&job, now, &chrono::Local, true)?;
-            let key = slot(&next);
-            if !existing.contains(&key) && ids.insert(next.id.clone()) {
-                existing.insert(key);
-                successors.push(next);
+            // Python PR #54: keep the missed job and finish
+            // restoring the other data when the local calendar
+            // has no representable successor for it.
+            match crate::dvr::next_time_occurrence_after(&job, now, &chrono::Local, true) {
+                Ok(next) => {
+                    let key = slot(&next);
+                    if !existing.contains(&key) && ids.insert(next.id.clone()) {
+                        existing.insert(key);
+                        successors.push(next);
+                    }
+                }
+                Err(error) => crate::applog::warn(
+                    "settings",
+                    &format!(
+                        "Could not restore the next occurrence of {}: {error}",
+                        job.id
+                    ),
+                ),
             }
         }
         out.push(serde_json::to_value(&job).map_err(|e| e.to_string())?);
@@ -847,6 +867,121 @@ mod tests {
         assert_eq!(apply_pending(&targets, now), Ok(false));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    fn unicode_bundle(now: f64, chars: usize) -> serde_json::Value {
+        // A config-only bundle carrying `chars` two-byte
+        // letters: its UTF-8 size is ~2 bytes per letter, its
+        // ASCII-escaped size ~6.
+        let mut bundle = sample_bundle(now);
+        bundle["config"]["note"] = serde_json::json!("ő".repeat(chars));
+        bundle
+    }
+
+    #[test]
+    fn stage_restore_measures_unicode_backup_in_utf8_bytes() {
+        // Python test_restore_measures_unicode_backup_in_utf8_bytes
+        // (PR #53): the limit measures the bytes that land on
+        // disk — 8.3M two-byte letters are ~16.6 MB of UTF-8,
+        // under the 16 MiB cap, even though the ASCII-escaped
+        // form would be ~50 MB.
+        let now = 1_795_000_000.0;
+        let dir = std::env::temp_dir().join(format!(
+            "iptv-restore-utf8-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let targets = RestoreTargets::new(
+            dir.join("iptvclient.conf"),
+            dir.join("scheduled_recordings.json"),
+        );
+        let bundle = unicode_bundle(now, 8_300_000);
+        let bytes = serde_json::to_vec(&bundle).unwrap();
+        assert!(bytes.len() < MAX_BACKUP_BYTES, "utf8 size {}", bytes.len());
+        stage_restore(&bundle, &targets, now).unwrap();
+        assert!(targets.pending().exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversized_staged_restore_preserves_the_pending_journal() {
+        // Python test_restore_measures_unicode_backup_in_utf8_bytes
+        // (PR #53), second half: a bundle over the limit in
+        // UTF-8 bytes is refused and the journal staged before
+        // it stays byte-identical.
+        let now = 1_795_000_000.0;
+        let dir = std::env::temp_dir().join(format!(
+            "iptv-restore-oversize-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let targets = RestoreTargets::new(
+            dir.join("iptvclient.conf"),
+            dir.join("scheduled_recordings.json"),
+        );
+        stage_restore(&sample_bundle(now), &targets, now).unwrap();
+        let before = std::fs::read(targets.pending()).unwrap();
+        let big = unicode_bundle(now, 8_500_000);
+        let bytes = serde_json::to_vec(&big).unwrap();
+        assert!(bytes.len() > MAX_BACKUP_BYTES, "utf8 size {}", bytes.len());
+        let error = stage_restore(&big, &targets, now).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        assert_eq!(std::fs::read(targets.pending()).unwrap(), before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn numeric_recording_id_round_trips_as_its_string() {
+        // Python test_full_backup_round_trips_a_legacy_numeric_recording_id
+        // (PR #54): a legacy numeric id restores under its string form.
+        let now = 1_795_000_000.0;
+        let dir = std::env::temp_dir().join(format!(
+            "iptv-numeric-id-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let targets = RestoreTargets::new(
+            dir.join("iptvclient.conf"),
+            dir.join("scheduled_recordings.json"),
+        );
+        let mut bundle = sample_bundle(now);
+        bundle["jobs"][0]["id"] = serde_json::json!(42);
+        stage_restore(&bundle, &targets, now).unwrap();
+        assert_eq!(apply_pending(&targets, now), Ok(true));
+        let schedule = crate::dvr::DvrSchedule::load(targets.jobs.clone(), now);
+        let job = schedule.get("42").expect("numeric id restored as 42");
+        assert_eq!(job.id, "42");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn mixed_numeric_and_string_ids_for_one_recording_are_rejected() {
+        // Python test_full_backup_rejects_mixed_ids_that_refer_to_the_same_recording
+        // (PR #54).
+        let now = 1_795_000_000.0;
+        let mut bundle = sample_bundle(now);
+        let mut numeric = bundle["jobs"][0].clone();
+        numeric["id"] = serde_json::json!(42);
+        let mut textual = bundle["jobs"][0].clone();
+        textual["id"] = serde_json::json!("42");
+        bundle["jobs"] = serde_json::json!([numeric, textual]);
+        assert!(validate_bundle(&bundle, now).is_err());
+    }
+
+    // No test pins the successor-failure guard in `restored_jobs`
+    // directly: Python's own test for it injects the failure, and
+    // no valid bundle can reach the error — validation rejects
+    // the inputs that would fail successor computation (empty
+    // weekday lists, out-of-range times), exactly as it does for
+    // the matching guard in `schedule_next_occurrence`.
 
     /// Cross-check with the Python client: set `IPTV_BACKUP_ORACLE` to a
     /// folder holding `python.aiptv` (exported by Python with password

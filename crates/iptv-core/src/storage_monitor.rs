@@ -173,6 +173,14 @@ enum Probe {
     Ready,
 }
 
+/// Freshness is measured from completion (Python PR #53): a
+/// measurement counts for two poll intervals after the drive
+/// answered, however long the probe itself took.
+#[must_use]
+pub fn measurement_is_fresh(completed: Instant, now: Instant) -> bool {
+    now.duration_since(completed) <= Duration::from_secs(2 * POLL_SECONDS)
+}
+
 /// The stateful monitor: remembers what each drive was last
 /// told, so a drive warns once (Python `SpaceMonitor`).
 #[derive(Clone, Default)]
@@ -180,6 +188,11 @@ pub struct SpaceMonitor {
     notified: HashMap<(Option<u64>, String), SpaceState>,
     probes: HashMap<PathBuf, Probe>,
     measured: MeasureMap,
+    /// When each measurement actually completed (Python PR #53:
+    /// freshness starts once the drive answers, not when the
+    /// probe was launched — a slow drive's result is still fresh
+    /// right after it lands).
+    measured_at: HashMap<PathBuf, Instant>,
     next_probe: HashMap<PathBuf, Instant>,
     probe_results: Arc<Mutex<MeasureMap>>,
 }
@@ -199,6 +212,7 @@ impl SpaceMonitor {
         self.notified.clear();
         self.probes.clear();
         self.measured.clear();
+        self.measured_at.clear();
         self.next_probe.clear();
         self.probe_results
             .lock()
@@ -247,10 +261,26 @@ impl SpaceMonitor {
     /// True)`): free-space probes run on their own threads, so
     /// a destination on an offline share cannot stall the
     /// healthy drives' warnings or stops. A completed
-    /// measurement is used until its next probe falls due
-    /// (every [`POLL_SECONDS`] seconds, plus one interval of
-    /// grace); drives with no measurement yet simply wait for
-    /// the next round. `measure` runs on the probe threads.
+    /// measurement is used for two poll intervals after the
+    /// drive actually answered (Python PR #53); drives with no
+    /// measurement yet simply wait for the next round.
+    /// `measure` runs on the probe threads.
+    /// Drain finished probe results into the measured map,
+    /// stamping each with the moment it landed (Python PR
+    /// #53): freshness is measured from completion, not from
+    /// the launch deadline.
+    fn collect_probe_results(&mut self, now: Instant) {
+        let mut results = self
+            .probe_results
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (dir, result) in results.drain() {
+            self.measured_at.insert(dir.clone(), now);
+            self.measured.insert(dir.clone(), result);
+            self.probes.insert(dir, Probe::Ready);
+        }
+    }
+
     pub fn check_background(
         &mut self,
         recordings: &[SpaceRecording],
@@ -275,17 +305,9 @@ impl SpaceMonitor {
                 None => destinations.push((dir, vec![rec])),
             }
         }
-        // Collect finished probes.
-        {
-            let mut results = self
-                .probe_results
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (dir, result) in results.drain() {
-                self.measured.insert(dir.clone(), result);
-                self.probes.insert(dir, Probe::Ready);
-            }
-        }
+        // Collect finished probes, stamping each with the
+        // moment it landed (Python PR #53).
+        self.collect_probe_results(now);
         // Forget destinations no recording uses any more
         // (only once their probe has landed, as in Python).
         let stale: Vec<PathBuf> = self
@@ -300,6 +322,7 @@ impl SpaceMonitor {
         for dir in stale {
             self.probes.remove(&dir);
             self.measured.remove(&dir);
+            self.measured_at.remove(&dir);
             self.next_probe.remove(&dir);
         }
         // Use fresh measurements; start probes that are due.
@@ -307,8 +330,10 @@ impl SpaceMonitor {
         for (dir, _) in &destinations {
             let deadline = self.next_probe.get(dir).copied();
             if self.probes.get(dir) == Some(&Probe::Ready) {
-                if let (Some(result), Some(deadline)) = (self.measured.get(dir), deadline) {
-                    if now <= deadline + Duration::from_secs(POLL_SECONDS) {
+                if let (Some(result), Some(completed)) =
+                    (self.measured.get(dir), self.measured_at.get(dir))
+                {
+                    if measurement_is_fresh(*completed, now) {
                         measurements.push((dir.clone(), result.0.clone(), result.1));
                     }
                 }
@@ -702,6 +727,28 @@ mod tests {
         }
         release.store(true, Ordering::SeqCst);
         assert_eq!(stopped, vec!["1".to_string()]);
+    }
+
+    #[test]
+    fn slow_probe_measurement_is_fresh_when_it_finishes() {
+        // Python test_slow_storage_probe_is_fresh_when_it_finishes
+        // (PR #53): the rule is the completion stamp, not the
+        // launch deadline — a measurement that took the whole
+        // retry window to arrive still counts for two intervals
+        // after it lands.
+        let now = Instant::now();
+        let just_completed = now;
+        assert!(measurement_is_fresh(just_completed, now));
+        let one_interval_ago = now.checked_sub(Duration::from_secs(POLL_SECONDS)).unwrap();
+        assert!(measurement_is_fresh(one_interval_ago, now));
+        let two_intervals_ago = now
+            .checked_sub(Duration::from_secs(2 * POLL_SECONDS))
+            .unwrap();
+        assert!(measurement_is_fresh(two_intervals_ago, now));
+        let older = now
+            .checked_sub(Duration::from_secs(2 * POLL_SECONDS + 1))
+            .unwrap();
+        assert!(!measurement_is_fresh(older, now));
     }
 
     #[cfg(windows)]

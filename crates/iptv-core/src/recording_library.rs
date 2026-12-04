@@ -265,8 +265,21 @@ fn write_index(directory: &Path, index: &Index) -> Result<(), String> {
     outcome.map_err(|error| error.to_string())
 }
 
+/// Python `_local_title` (PR #54): a title is 1 to 240
+/// characters with no control characters — over-long or
+/// control-carrying titles read as empty instead of being
+/// truncated or blanked for looking like a URL.
+fn local_title(value: &str) -> String {
+    let title = value.trim();
+    if title.is_empty() || title.chars().count() > 240 || title.chars().any(|c| (c as u32) < 32) {
+        return String::new();
+    }
+    title.to_string()
+}
+
 /// Python `_clean_info`: whitelist the status, validate the
-/// duration, and pass title/channel through `safe_title`.
+/// duration, and pass the title through `local_title` (PR
+/// #54) and the channel through `safe_title`.
 fn clean_info(info: &Value) -> Value {
     let empty = Map::new();
     let source = info.as_object().unwrap_or(&empty);
@@ -286,10 +299,10 @@ fn clean_info(info: &Value) -> Value {
         .filter(|status| STATUSES.contains(status))
         .unwrap_or("unknown");
     cleaned.insert("status".to_string(), Value::String(status.to_string()));
-    for key in ["title", "channel"] {
-        let raw = source.get(key).and_then(Value::as_str).unwrap_or("");
-        cleaned.insert(key.to_string(), Value::String(safe_title(raw)));
-    }
+    let title = source.get("title").and_then(Value::as_str).unwrap_or("");
+    cleaned.insert("title".to_string(), Value::String(local_title(title)));
+    let channel = source.get("channel").and_then(Value::as_str).unwrap_or("");
+    cleaned.insert("channel".to_string(), Value::String(safe_title(channel)));
     Value::Object(cleaned)
 }
 
@@ -729,12 +742,127 @@ fn cleanup_trash_folder(folder: &Path) {
     let _ = fs::remove_dir(folder);
 }
 
-/// Python `restore`: bring a trashed recording back without ever
-/// replacing an existing file.
+/// Python's restore-collision message, shared by the
+/// hard-link and copy routes.
+const OCCUPIED: &str = "A file with this name already exists in the recording folder.";
+
+/// The identity of one file for the restore's change checks
+/// (Python `os.path.samestat`): the device and inode on Unix,
+/// the volume and file index on Windows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct FileIdentity {
+    first: u64,
+    second: u64,
+}
+
+fn file_identity(meta: &fs::Metadata) -> FileIdentity {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        FileIdentity {
+            first: meta.dev(),
+            second: meta.ino(),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        FileIdentity {
+            first: u64::from(meta.volume_serial_number()),
+            second: meta.file_index(),
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        FileIdentity {
+            first: meta.len(),
+            second: mtime_nanos(meta),
+        }
+    }
+}
+
+/// A file's modification time in nanoseconds since the epoch,
+/// saturating instead of overflowing (the index stores it).
+fn mtime_nanos(meta: &fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| {
+            duration
+                .as_secs()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(u64::from(duration.subsec_nanos()))
+        })
+}
+
+/// Remove an unfinished restore copy, but only when it is
+/// still the file this restore created (Python
+/// `_discard_restore_copy`).
+fn discard_restore_copy(destination: &Path, stamp: FileIdentity) {
+    if let Ok(meta) = fs::symlink_metadata(destination) {
+        if file_identity(&meta) == stamp {
+            let _ = fs::remove_file(destination);
+        }
+    }
+}
+
+/// Copy a trashed recording into place exclusively (Python
+/// `_copy_restore_media`): the destination is created with
+/// `create_new`, the copy is verified against the identity
+/// captured at creation, and a failure leaves no partial
+/// media behind. Returns the new file's identity.
+fn copy_restore_media(
+    source: &Path,
+    destination: &Path,
+    source_meta: &fs::Metadata,
+) -> Result<FileIdentity, String> {
+    let mut target = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                OCCUPIED.to_string()
+            } else {
+                error.to_string()
+            }
+        })?;
+    let stamp = target
+        .metadata()
+        .map(|meta| file_identity(&meta))
+        .map_err(|e| e.to_string())?;
+    let outcome = (|| -> Result<(), String> {
+        let mut handle = fs::File::open(source).map_err(|e| e.to_string())?;
+        std::io::copy(&mut handle, &mut target).map_err(|e| e.to_string())?;
+        std::io::Write::flush(&mut target).map_err(|e| e.to_string())?;
+        let current = fs::symlink_metadata(destination).map_err(|e| e.to_string())?;
+        if file_identity(&current) != stamp {
+            return Err("The recording file changed. Refresh the library.".to_string());
+        }
+        let mtime = UNIX_EPOCH + std::time::Duration::from_nanos(mtime_nanos(source_meta));
+        target.set_modified(mtime).map_err(|e| e.to_string())?;
+        target.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = outcome {
+        discard_restore_copy(destination, stamp);
+        return Err(error);
+    }
+    Ok(stamp)
+}
+
+/// Python `restore` (PR #54): bring a trashed recording back
+/// without ever replacing an existing file. The destination
+/// is acquired exclusively before the index is touched; the
+/// index entry carries the restored file's own size and
+/// modification time; and a failure after the index write
+/// rolls the index back and discards the copy, so the trash
+/// copy and the previous metadata both survive.
 ///
 /// # Errors
 /// Returns Python's message when a file with the same name
-/// already exists, plus the checked-trash and copy errors.
+/// already exists, when either file changes during the
+/// restore, plus the checked-trash and copy errors.
 /// # Panics
 /// Panics if a per-directory library lock is poisoned.
 #[allow(clippy::cast_sign_loss)] // stored nanosecond stamps are non-negative
@@ -743,52 +871,71 @@ pub fn restore(directory: &Path, row: &LibraryRow) -> Result<(), String> {
     let _guard = lock.lock().unwrap();
     let (folder, path) = checked_trash(directory, row)?;
     let destination = resolve(directory).join(file_name(&path));
+    let occupied = || OCCUPIED.to_string();
     if destination.exists()
         || fs::symlink_metadata(&destination).is_ok_and(|m| m.file_type().is_symlink())
     {
-        return Err("A file with this name already exists in the recording folder.".to_string());
+        return Err(occupied());
     }
-    let parent = destination.parent().unwrap_or(Path::new("."));
-    let mut warnings = Vec::new();
-    let mut index = read_index(parent, true, &mut warnings)?;
-    let name = file_name(&destination);
-    let entry = entry_json(row);
-    if let Some(slot) = index.iter_mut().find(|(key, _)| *key == name) {
-        slot.1 = entry;
-    } else {
-        index.push((name, entry));
-    }
-    write_index(parent, &index)?;
-    match fs::hard_link(&path, &destination) {
-        Ok(()) => {}
+    let source_meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+    let source_stamp = file_identity(&source_meta);
+    // Acquire the destination exclusively before changing its
+    // index entry. Both routes leave the only trash copy
+    // available until the index is saved.
+    let stamp = match fs::hard_link(&path, &destination) {
+        Ok(()) => fs::symlink_metadata(&destination)
+            .map(|meta| file_identity(&meta))
+            .map_err(|e| e.to_string())?,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(error.to_string());
+            return Err(occupied());
         }
-        Err(_) => {
-            // Exclusive copy fallback for filesystems without
-            // hard links (Python's `open(destination, "xb")`).
-            let copy = (|| -> Result<(), String> {
-                let mut source = fs::File::open(&path).map_err(|e| e.to_string())?;
-                let mut target = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&destination)
-                    .map_err(|e| e.to_string())?;
-                std::io::copy(&mut source, &mut target).map_err(|e| e.to_string())?;
-                target.sync_all().map_err(|e| e.to_string())?;
-                let mtime = UNIX_EPOCH + std::time::Duration::from_nanos(row.modified_ns as u64);
-                target.set_modified(mtime).map_err(|e| e.to_string())?;
-                Ok(())
-            })();
-            if let Err(error) = copy {
-                let _ = fs::remove_file(&destination);
-                return Err(error);
+        Err(_) => copy_restore_media(&path, &destination, &source_meta)?,
+    };
+    let outcome = (|| -> Result<(), String> {
+        let restored = fs::symlink_metadata(&destination).map_err(|e| e.to_string())?;
+        if file_identity(&restored) != stamp {
+            return Err("The recording file changed. Refresh the library.".to_string());
+        }
+        let parent = destination.parent().unwrap_or(Path::new("."));
+        let mut warnings = Vec::new();
+        let original = read_index(parent, true, &mut warnings)?;
+        let mut index = original.clone();
+        let name = file_name(&destination);
+        let modified_ns = mtime_nanos(&restored);
+        let entry = serde_json::json!({
+            "title": row.title,
+            "channel": row.channel,
+            "duration": row.duration,
+            "status": row.status,
+            "size": restored.len(),
+            "modified_ns": modified_ns,
+        });
+        if let Some(slot) = index.iter_mut().find(|(key, _)| *key == name) {
+            slot.1 = entry;
+        } else {
+            index.push((name, entry));
+        }
+        write_index(parent, &index)?;
+        let rollback = (|| -> Result<(), String> {
+            let current = fs::symlink_metadata(&destination).map_err(|e| e.to_string())?;
+            if file_identity(&current) != stamp {
+                return Err("The recording file changed. Refresh the library.".to_string());
             }
+            let source_now = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if file_identity(&source_now) != source_stamp {
+                return Err("The recording file changed. Refresh the library.".to_string());
+            }
+            fs::remove_file(&path).map_err(|e| e.to_string())
+        })();
+        if let Err(error) = rollback {
+            let _ = write_index(parent, &original);
+            return Err(error);
         }
-    }
-    if let Err(error) = fs::remove_file(&path) {
-        let _ = fs::remove_file(&destination);
-        return Err(error.to_string());
+        Ok(())
+    })();
+    if let Err(error) = outcome {
+        discard_restore_copy(&destination, stamp);
+        return Err(error);
     }
     cleanup_trash_folder(&folder);
     Ok(())
@@ -1688,6 +1835,82 @@ mod tests {
         assert!(scan_trash(&dir, &|| false, &mut Vec::new())
             .unwrap()
             .is_empty());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn local_title_rules_match_python() {
+        // Python `_local_title` (PR #54): 1 to 240 characters,
+        // no control characters — over-long titles read as
+        // empty instead of being truncated, and a URL-looking
+        // title is a title, not a blank.
+        assert_eq!(local_title("Film – www.pelda.hu"), "Film – www.pelda.hu");
+        assert_eq!(local_title("Átnevezett felvétel"), "Átnevezett felvétel");
+        assert_eq!(local_title("  Padded  "), "Padded");
+        assert_eq!(local_title(""), "");
+        assert_eq!(local_title("   "), "");
+        assert_eq!(local_title("x".repeat(240).as_str()), "x".repeat(240));
+        assert_eq!(local_title("x".repeat(241).as_str()), "");
+        assert_eq!(local_title("bad\u{1}title"), "");
+    }
+
+    #[test]
+    fn scan_keeps_a_url_like_title() {
+        // Python test_recording_rename_trash_restore_keeps_contents_and_resume_identity
+        // (PR #54): the scan title is the `_local_title`, not
+        // the URL-rejecting `safe_title`.
+        let dir = temp_dir("urltitle");
+        let media = media_file(&dir, "film.mkv", b"media fixture");
+        let meta = fs::metadata(&media).unwrap();
+        let entry = serde_json::json!({
+            "title": "Film – www.pelda.hu",
+            "channel": "Chan",
+            "duration": 90.0,
+            "status": "completed",
+            "size": meta.len(),
+            "modified_ns": modified_ns(&meta),
+        });
+        write_index(&dir, &vec![("film.mkv".to_string(), entry)]).unwrap();
+        let row = scan_one(&dir);
+        assert_eq!(row.title, "Film – www.pelda.hu");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn late_restore_collision_preserves_the_other_recordings_index() {
+        // Python test_late_restore_collision_preserves_the_other_recordings_index
+        // (PR #54): a restore refused by a file that appeared at
+        // the destination leaves the index bytes and the other
+        // recording untouched, and the trash copy stays listed.
+        let dir = temp_dir("collision");
+        media_file(&dir, "movie.mkv", b"movie");
+        let row = scan_one(&dir);
+        trash(&dir, &row, &[]).unwrap();
+        let trashed = scan_trash(&dir, &|| false, &mut Vec::new()).unwrap();
+        assert_eq!(trashed.len(), 1);
+        let other = media_file(&dir, "movie.mkv", b"different recording");
+        let other_meta = fs::metadata(&other).unwrap();
+        let other_entry = serde_json::json!({
+            "title": "Másik felvétel",
+            "channel": "Chan",
+            "duration": 90.0,
+            "status": "completed",
+            "size": other_meta.len(),
+            "modified_ns": modified_ns(&other_meta),
+        });
+        write_index(&dir, &vec![("movie.mkv".to_string(), other_entry)]).unwrap();
+        let index_path = dir.join(INDEX_NAME);
+        let before = fs::read(&index_path).unwrap();
+        let conflict = restore(&dir, &trashed[0]).unwrap_err();
+        assert!(conflict.contains("already exists"), "{conflict}");
+        assert_eq!(fs::read(&index_path).unwrap(), before);
+        assert_eq!(
+            fs::read(dir.join("movie.mkv")).unwrap(),
+            b"different recording"
+        );
+        assert_eq!(scan_one(&dir).title, "Másik felvétel");
+        let still_trashed = scan_trash(&dir, &|| false, &mut Vec::new()).unwrap();
+        assert_eq!(still_trashed.len(), 1);
         fs::remove_dir_all(&dir).ok();
     }
 
