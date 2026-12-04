@@ -3,7 +3,8 @@
 Python PR #55 (htibcsike), merged as 7781e100 and shipped as
 Python v1.152.13 ("Fix recording, playback, playlist and
 accessibility regressions"). Ported under Brandon's
-cross-version parity rule; ships as Rust v0.4.53.
+cross-version parity rule; ships as Rust v0.4.54 (v0.4.53 was
+tagged but never published — see the release note at the end).
 
 ## Audit verdicts
 
@@ -195,3 +196,17 @@ passed / 0 failed (two consecutive full runs), and
 x86_64-pc-windows-gnu clean (the v0.4.51 lesson: Windows-only
 arms are checked on this VM before release, since the Mac
 gate never compiles them).
+
+## Release note: v0.4.53 never published, v0.4.54 supersedes
+
+The v0.4.53 release run failed its Linux leg at the workflow's
+Gates step: the workflow runs clippy with `-D warnings`, and
+two functions the port grew — `open_reminder_window`
+(106/100 lines) and `finish_staged_download` (104/100) —
+crossed the `too_many_lines` limit. The Mac gate ran clippy
+without `-D warnings`, so the pedantic warnings passed there;
+the gate script now mirrors the workflow's `-D warnings`.
+Both functions carry a targeted
+`#[allow(clippy::too_many_lines)]` with the reason, the same
+pattern `poll_recordings` already uses. The v0.4.53 tag stays
+as a tombstone; v0.4.54 carries the port.
