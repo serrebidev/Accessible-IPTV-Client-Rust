@@ -4545,10 +4545,7 @@ msgstr "Sunucu hiçbir hesap ayrıntısı bildirmedi."
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"Ayarlar kaydedilemedi. Boş alanı ve yazma izinlerini denetleyip yeniden "
-"deneyin."
-
+msgstr "Ayarlar kaydedilemedi. Boş alanı ve yazma izinlerini denetleyip yeniden deneyin."
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "Yayın okunamayan veriler gönderdi."

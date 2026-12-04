@@ -4501,9 +4501,7 @@ msgstr "सर्वर ने खाते का कोई विवरण न
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"सेटिंग्स सहेजी नहीं जा सकीं। खाली स्थान और लिखने की अनुमति जाँचें, फिर दोबारा कोशिश करें।"
-
+msgstr "सेटिंग्स सहेजी नहीं जा सकीं। खाली स्थान और लिखने की अनुमति जाँचें, फिर दोबारा कोशिश करें।"
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "स्ट्रीम ने ऐसा डेटा भेजा जिसे पढ़ा नहीं जा सका।"

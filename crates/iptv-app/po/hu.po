@@ -4650,10 +4650,7 @@ msgstr "A kiszolgáló nem közölt fiókadatokat."
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"Nem sikerült menteni a beállításokat. Ellenőrizze a szabad tárhelyet és az "
-"írási jogosultságot, majd próbálja meg újra."
-
+msgstr "Nem sikerült menteni a beállításokat. Ellenőrizze a szabad tárhelyet és az írási jogosultságot, majd próbálja meg újra."
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "Az adatfolyamból érkező tartalmat nem sikerült feldolgozni."

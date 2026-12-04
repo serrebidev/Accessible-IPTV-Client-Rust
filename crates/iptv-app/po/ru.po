@@ -4563,10 +4563,7 @@ msgstr "Сервер не сообщил никаких сведений об у
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"Не удалось сохранить настройки. Проверьте свободное место и права на запись, "
-"затем повторите попытку."
-
+msgstr "Не удалось сохранить настройки. Проверьте свободное место и права на запись, затем повторите попытку."
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "Поток передал данные, которые не удалось прочитать."

@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.53
+
+- Recording, shutdown and reminder fixes from the Python client's PR #55: shutdown-after-recordings arms for the current run only and only when the setting actually saves, with a plain error when it cannot; catch-up downloads are judged against the unpadded programme length and keep their partial file when a retry starts a fresh capture; the recording library keeps a title the user saved for the same file, and rename and trash work from the current index entry; reminder alert answers apply only to the reminder that was shown; saved searches scoped to one exact stream variant carry that selector through to playback; a failed download's explanation leads with the recording log's first error line.
+
 ## 0.4.52
 
 - Fixes the Windows build: the recording-library restore stamp check used the still-unstable `volume_serial_number`/`file_index` metadata accessors. Windows now uses the size-plus-modification-time identity, like other platforms without a device/inode pair.

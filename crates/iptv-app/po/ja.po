@@ -4544,10 +4544,7 @@ msgstr "サーバーはアカウントの詳細を報告しませんでした。
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"設定を保存できませんでした。空き容量と書き込み権限を確認して、もう一度お試し"
-"ください。"
-
+msgstr "設定を保存できませんでした。空き容量と書き込み権限を確認して、もう一度お試しください。"
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "ストリームから読み取れないデータが送られてきました。"

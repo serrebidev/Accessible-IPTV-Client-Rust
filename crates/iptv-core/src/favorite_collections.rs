@@ -317,6 +317,21 @@ pub fn variant_key(channel: &Channel) -> String {
     sha256_hex(identity.as_bytes())
 }
 
+/// Python `variant_entry`: the selector for one exact stream
+/// of a channel whose station key covers several (PR #55's
+/// saved-search scan indexes playable channels under it).
+#[must_use]
+pub fn variant_entry(channel: &Channel, station: &str) -> FavEntry {
+    let variant = variant_key(channel);
+    FavEntry {
+        key: sha256_hex(format!("{station}{variant}").as_bytes()),
+        name: safe_title(&channel.name),
+        guide: None,
+        match_key: Some(station.to_string()),
+        variant: Some(variant),
+    }
+}
+
 /// Python `selected_entry`: the stored entry for a channel,
 /// disambiguated to a variant when the same channel key
 /// covers more than one distinct stream.
@@ -359,14 +374,7 @@ pub fn selected_entry(
             return Err("The channel list changed. Try again.");
         }
         if ambiguous {
-            let variant = variant_key(channel);
-            entry = FavEntry {
-                key: sha256_hex(format!("{key}{variant}").as_bytes()),
-                name: entry.name,
-                guide: None,
-                match_key: Some(key),
-                variant: Some(variant),
-            };
+            entry = variant_entry(channel, &key);
         }
     }
     Ok(entry)

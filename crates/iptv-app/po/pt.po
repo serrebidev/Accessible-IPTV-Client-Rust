@@ -4586,10 +4586,7 @@ msgstr "O servidor não informou nenhum detalhe da conta."
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"Não foi possível salvar as configurações. Verifique o espaço livre e a "
-"permissão de escrita e tente novamente."
-
+msgstr "Não foi possível salvar as configurações. Verifique o espaço livre e a permissão de escrita e tente novamente."
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "O stream enviou dados que não puderam ser lidos."

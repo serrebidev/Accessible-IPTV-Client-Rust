@@ -420,6 +420,12 @@ pub struct RecordingFinished {
     /// The last problem lines from the log, time stamps stripped
     /// (Python `stderr_tail`).
     pub stderr_tail: Vec<String>,
+    /// The first diagnostic line in the log, captured by the
+    /// watcher as it summarized the finish (Python PR #55
+    /// `first_diagnostic`): a failed download's report reads it
+    /// instead of re-reading the log file. Empty when the
+    /// capture did not fail or the log carried none.
+    pub first_diagnostic: String,
     /// (warnings, errors, fatals) over the whole log, when a log
     /// was written (Python `problem_counts`).
     pub problem_counts: Option<(u64, u64, u64)>,
@@ -835,10 +841,19 @@ fn build_finished(key: &str, active: Active, exit_code: i32, success: bool) -> R
         ..
     } = active;
     let mut stderr_tail: Vec<String> = Vec::new();
+    let mut first_diagnostic = String::new();
     let mut problem_counts = None;
     let mut media_written_seconds = None;
     if let Some(log) = &log_path {
         stderr_tail = recording_log::read_log_problems(log, recording_log::STDERR_TAIL_LINES);
+        // Python PR #55 captures the first diagnostic in the
+        // watcher's own pass over the log (for a failed
+        // download), so the report never re-reads the file.
+        if exit_code != 0 && !stopped_by_user {
+            if let Ok(text) = std::fs::read_to_string(log) {
+                first_diagnostic = recording_log::first_error_line(&text);
+            }
+        }
         problem_counts = Some(recording_log::count_log_problems(log));
         media_written_seconds = recording_log::parse_ffmpeg_progress(log);
         let ending = if killed {
@@ -885,6 +900,7 @@ fn build_finished(key: &str, active: Active, exit_code: i32, success: bool) -> R
         format: meta.format.clone(),
         log_path,
         stderr_tail,
+        first_diagnostic,
         problem_counts,
         media_written_seconds,
         planned_seconds: meta.planned_seconds,

@@ -187,6 +187,13 @@ pub struct Match {
     pub rule: String,
     /// Every playlist channel key carrying this guide slot.
     pub channel_keys: Vec<String>,
+    /// Python PR #55: for a channel-scoped rule, the favorite
+    /// selector for each key — a variant entry for the exact
+    /// stream when the key names one, a bare key entry
+    /// otherwise — so acting on the match resolves the exact
+    /// variant instead of any channel sharing the station key.
+    /// Empty for unscoped rules.
+    pub channel_entries: Vec<crate::favorite_collections::FavEntry>,
     /// Display name of the first such channel.
     pub channel: String,
     /// The guide channel id of the programme.
@@ -261,6 +268,10 @@ pub fn scan(
         .collect();
     // Guide id -> playlist channel keys (and display names).
     let mut mapped: HashMap<String, HashMap<String, String>> = HashMap::new();
+    // Python PR #55: variant selectors for the exact streams a
+    // rule names by variant key (a station key can cover
+    // several distinct streams).
+    let mut variants: HashMap<String, crate::favorite_collections::FavEntry> = HashMap::new();
     for channel in channels {
         let Some(guide_id) =
             match_guide_channel::<std::collections::hash_map::RandomState>(channel, &indexes, None)
@@ -277,7 +288,7 @@ pub fn scan(
         } else {
             stable.clone()
         };
-        let mut keys = vec![stable];
+        let mut keys = vec![stable.clone()];
         if requested.contains(legacy.as_str()) && !keys.contains(&legacy) {
             keys.push(legacy);
         }
@@ -287,6 +298,16 @@ pub fn scan(
             }
             let entry = mapped.entry(guide_id.clone()).or_default();
             entry.insert(key, crate::reminders::safe_title(&channel.name));
+        }
+        if !requested.is_empty() && !stable.is_empty() && crate::reminders::playable(channel) {
+            let selector = crate::favorite_collections::variant_entry(channel, &stable);
+            if requested.contains(selector.key.as_str()) {
+                mapped.entry(guide_id.clone()).or_default().insert(
+                    selector.key.clone(),
+                    crate::reminders::safe_title(&channel.name),
+                );
+                variants.insert(selector.key.clone(), selector);
+            }
         }
     }
     let from = now;
@@ -312,7 +333,17 @@ pub fn scan(
                     .map_or_else(Vec::new, |entry| {
                         entry
                             .iter()
-                            .filter(|(key, _)| scope.is_empty() || scope.contains(key.as_str()))
+                            .filter(|(key, _)| {
+                                if scope.is_empty() {
+                                    // Python PR #55: an unscoped match
+                                    // never carries a variant key (it
+                                    // names one exact stream out of
+                                    // several, not the guide slot).
+                                    variants.is_empty() || !variants.contains_key(key.as_str())
+                                } else {
+                                    scope.contains(key.as_str())
+                                }
+                            })
                             .collect()
                     });
                 if eligible.is_empty() {
@@ -341,11 +372,33 @@ pub fn scan(
                 eligible.sort_by(|a, b| a.0.cmp(b.0));
                 let channel_keys: Vec<String> =
                     eligible.iter().map(|(k, _)| (*k).clone()).collect();
+                // Python PR #55: a scoped match carries the
+                // selector for each key, so the dialog resolves
+                // the exact variant the rule named.
+                let channel_entries = if !scope.is_empty() && !variants.is_empty() {
+                    channel_keys
+                        .iter()
+                        .map(|key| {
+                            variants.get(key).cloned().unwrap_or_else(|| {
+                                crate::favorite_collections::FavEntry {
+                                    key: key.clone(),
+                                    name: String::new(),
+                                    guide: None,
+                                    match_key: None,
+                                    variant: None,
+                                }
+                            })
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let channel = eligible[0].1.clone();
                 matches.push(Match {
                     id: identity,
                     rule: rule.id.clone(),
                     channel_keys,
+                    channel_entries,
                     channel,
                     channel_id: programme.channel_id.clone(),
                     title: crate::reminders::safe_title(&programme.title),
@@ -603,6 +656,7 @@ mod tests {
                 id: hex64(1),
                 rule: hex32(1),
                 channel_keys: vec![hex64(2)],
+                channel_entries: Vec::new(),
                 channel: "One".to_string(),
                 channel_id: "one".to_string(),
                 title: "Nova".to_string(),
@@ -626,6 +680,7 @@ mod tests {
                 id: hex64(1),
                 rule: hex32(1),
                 channel_keys: vec![hex64(2)],
+                channel_entries: Vec::new(),
                 channel: "One".to_string(),
                 channel_id: "one".to_string(),
                 title: "Nova".to_string(),
@@ -717,6 +772,46 @@ mod tests {
         off.enabled = false;
         let results = scan(&store, &[off], &[sample_channel()], now).unwrap();
         assert!(results.is_empty());
+    }
+
+    #[test]
+    fn scan_carries_variant_entries_for_scoped_rules() {
+        // Python PR #55: two listings share one station key
+        // but are distinct streams (different headers). A rule
+        // scoped to the exact variant matches under the variant
+        // key, and the match carries the selector so acting on
+        // it resolves that stream, not its sibling.
+        let store = sample_store();
+        let now = 1_700_000_000_i64;
+        let plain = sample_channel();
+        let mut headed = sample_channel();
+        headed
+            .unknown_attributes
+            .insert("http-user-agent".to_string(), "Agent/1.0".to_string());
+        let channels = vec![plain.clone(), headed.clone()];
+        let station = crate::reminders::station_key(&plain);
+        assert_eq!(station, crate::reminders::station_key(&headed));
+        let selector = crate::favorite_collections::variant_entry(&headed, &station);
+        let rule = new_rule("Nova", std::slice::from_ref(&selector.key), false).unwrap();
+        let results = scan(&store, &[rule], &channels, now).unwrap();
+        assert_eq!(results[0].matches.len(), 2);
+        let found = &results[0].matches[0];
+        assert_eq!(found.channel_keys, vec![selector.key.clone()]);
+        assert_eq!(found.channel_entries, vec![selector.clone()]);
+        let resolved = crate::favorite_collections::resolve(&found.channel_entries, &channels);
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(
+            resolved[0].1.as_ref().map(crate::reminders::media_identity),
+            Some(crate::reminders::media_identity(&headed))
+        );
+        // An unscoped rule never carries a variant key.
+        let rule = new_rule("Nova", &[], false).unwrap();
+        let results = scan(&store, &[rule], &channels, now).unwrap();
+        assert!(results[0].matches[0]
+            .channel_keys
+            .iter()
+            .all(|key| key != &selector.key));
+        assert!(results[0].matches[0].channel_entries.is_empty());
     }
 
     #[test]

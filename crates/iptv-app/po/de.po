@@ -4626,10 +4626,7 @@ msgstr "Der Server hat keine Kontodetails gemeldet."
 msgid ""
 "The settings could not be saved. Check the free space and write permissions, "
 "then try again."
-msgstr ""
-"Die Einstellungen konnten nicht gespeichert werden. Prüfen Sie den freien "
-"Speicherplatz und die Schreibberechtigung und versuchen Sie es erneut."
-
+msgstr "Die Einstellungen konnten nicht gespeichert werden. Prüfen Sie den freien Speicherplatz und die Schreibberechtigung und versuchen Sie es erneut."
 #: catchup_urls.py:86
 msgid "The stream sent data that could not be read."
 msgstr "Der Stream hat Daten gesendet, die nicht gelesen werden konnten."
