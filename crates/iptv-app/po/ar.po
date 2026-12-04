@@ -5530,3 +5530,6 @@ msgstr "Ø§Ø³ØªÙØ±Ø§Ø¯ Ø¬Ø²Ø¦Ù ÙØ¯ÙÙÙ Ø§�
 
 msgid "The EPG import loaded {loaded} of {total} sources. The programme guide may be incomplete."
 msgstr "Ø§Ø³ØªÙØ±Ø¯ Ø¯ÙÙÙ Ø§ÙØ¨Ø±Ø§ÙØ¬ {loaded} ÙÙ Ø£ØµÙ {total} ÙØµØ¯Ø±ÙØ§. ÙØ¯ ÙÙÙÙ Ø§ÙØ¯ÙÙÙ ØºÙØ± ÙÙØªÙÙ."
+
+msgid "No usable download file was created.\n{path}"
+msgstr "لم يُنشأ ملف تنزيل قابل للاستخدام.\n{path}"

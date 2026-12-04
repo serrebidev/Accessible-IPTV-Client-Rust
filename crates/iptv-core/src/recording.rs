@@ -1081,8 +1081,11 @@ pub fn publish_new_file(temporary: &Path, destination: &Path) -> Result<(), Stri
 /// True only when `path` is an existing file with bytes in it (R09):
 /// an exit-zero capture that wrote nothing did not record anything.
 #[must_use]
+/// Whether a finished capture left a usable file (Python PR
+/// #54's archive-output check): a regular file with at least
+/// one byte — a directory or an empty file is not media.
 pub fn output_has_media(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
 /// `power.should_shutdown`): the option must be armed, at least one
@@ -1279,6 +1282,34 @@ mod tests {
     }
 
     #[test]
+    fn exited_process_still_counts_until_its_finish_is_collected() {
+        // Python test_shutdown_guard_counts_exited_process_until_its_watcher_settles_output
+        // (PR #54): the shutdown gate reads `active_count`, and an
+        // exited process stays counted until `poll_finished`
+        // collects it — an exited-but-unfinalized recording must
+        // never look idle.
+        let dir =
+            std::env::temp_dir().join(format!("iptv-recording-unsettled-{}", std::process::id()));
+        let output = dir.join("unsettled.ts");
+        let command = test_process_command(0);
+        let mut engine = RecordingEngine::new();
+        engine
+            .start(
+                "channel",
+                &command,
+                output.clone(),
+                RecordingStartMeta::default(),
+            )
+            .expect("start");
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(engine.active_count(), 1, "exited but uncollected");
+        let finished = engine.poll_finished();
+        assert_eq!(finished.len(), 1);
+        assert_eq!(engine.active_count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn recording_engine_reports_failed_process_completion() {
         let dir =
             std::env::temp_dir().join(format!("iptv-recording-failure-{}", std::process::id()));
@@ -1411,6 +1442,9 @@ mod tests {
         assert!(!output_has_media(&missing));
         assert!(!output_has_media(&empty));
         assert!(output_has_media(&nonempty));
+        // A directory at the output path is not media, even
+        // though its metadata length is non-zero (PR #54).
+        assert!(!output_has_media(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

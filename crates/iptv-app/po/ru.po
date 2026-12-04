@@ -5609,3 +5609,6 @@ msgstr "Ð§Ð°ÑÑÐ¸ÑÐ½ÑÐ¹ Ð¸Ð¼Ð¿Ð¾ÑÑ Ð¿ÑÐ
 
 msgid "The EPG import loaded {loaded} of {total} sources. The programme guide may be incomplete."
 msgstr "ÐÐ¼Ð¿Ð¾ÑÑÐ¸ÑÐ¾Ð²Ð°Ð½Ð¾ {loaded} Ð¸Ð· {total} Ð¸ÑÑÐ¾ÑÐ½Ð¸ÐºÐ¾Ð². ÐÑÐ¾Ð³ÑÐ°Ð¼Ð¼Ð° Ð¿ÐµÑÐµÐ´Ð°Ñ Ð¼Ð¾Ð¶ÐµÑ Ð±ÑÑÑ Ð½ÐµÐ¿Ð¾Ð»Ð½Ð¾Ð¹."
+
+msgid "No usable download file was created.\n{path}"
+msgstr "При загрузке не удалось создать пригодный для использования файл.\n{path}"

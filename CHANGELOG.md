@@ -5,9 +5,9 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
-## 0.4.50
+## 0.4.51
 
-Linux screen readers now announce the Categories tree rows and expansion state. Use Left and Right to collapse or expand groups, and type a letter to jump to a category.
+Recording, subtitle, guide and account fixes from the Python client's latest updates. Shutting down after recordings now waits for recordings that are still finishing and for catch-up downloads being prepared, and re-checks before asking the system to shut down, so a recording that starts during the countdown no longer loses to the shutdown. A catch-up download that finishes without a usable file now says so plainly instead of failing silently. Seeks now verify against the media clock with a tolerance that fits the distance moved. Hungarian subtitles in Windows-1250 files now decode with the right accented letters when the app language is Hungarian. A settings backup in another language now stages by its real size, so a backup the Python client accepts is no longer refused here. An Xtream account whose server reports no expiry date now says so instead of claiming it never expires. Catch-up windows now handle unusable day counts, weekly recordings survive the autumn clock change, restoring a recording from the trash now checks the file at every step and keeps the library index intact when another file is already there, and recording titles that look like web addresses are kept as titles. Settings backups also accept older numeric recording ids and restore the rest of the schedule when one recording's next occurrence cannot be computed.
 
 ## 0.4.49
 

@@ -1870,7 +1870,14 @@ fn xtream_report(payload: &Value, now: i64) -> Vec<String> {
     }
     if !auth_failed {
         if user.is_object() {
-            lines.extend(expiry_lines(user.get("exp_date"), now));
+            // Python PR #53: a missing field says nothing about
+            // expiry — only an explicitly present one (null,
+            // empty or zero included) reads as no expiry.
+            if user.get("exp_date").is_some() {
+                lines.extend(expiry_lines(user.get("exp_date"), now));
+            } else {
+                lines.push("Expires: Not reported by the server".to_string());
+            }
         } else {
             lines.push("Expires: Not reported by the server".to_string());
         }
@@ -2264,6 +2271,40 @@ mod tests {
             report.contains("Server address: example.com:8080"),
             "{report}"
         );
+    }
+
+    #[test]
+    fn omitted_xtream_expiry_is_not_reported() {
+        // Python test_omitted_expiry_is_not_reported_for_an_active_account
+        // (PR #53): a missing exp_date is "Not reported", while an
+        // explicitly present null/empty/zero reads as no expiry.
+        let account = ProviderAccount::Xtream(XtreamConfig {
+            base_url: "http://example.com".to_string(),
+            username: "u".to_string(),
+            ..XtreamConfig::default()
+        });
+        let omitted = format_account_report(
+            &account,
+            &serde_json::json!({"user_info": {"auth": 1, "status": "Active"}}),
+            1_762_000_000,
+        );
+        assert!(
+            omitted.contains("Expires: Not reported by the server"),
+            "{omitted}"
+        );
+        for value in [
+            serde_json::json!(null),
+            serde_json::json!(""),
+            serde_json::json!("0"),
+            serde_json::json!(0),
+        ] {
+            let payload = serde_json::json!({"user_info": {"auth": 1, "status": "Active", "exp_date": value}});
+            let report = format_account_report(&account, &payload, 1_762_000_000);
+            assert!(
+                report.contains("Expires: Never (no expiry date set)"),
+                "{report}"
+            );
+        }
     }
 
     #[test]

@@ -5612,3 +5612,6 @@ msgstr "CzÄÅciowy import przewodnika po programach"
 
 msgid "The EPG import loaded {loaded} of {total} sources. The programme guide may be incomplete."
 msgstr "Zaimportowano {loaded} z {total} ÅºrÃ³deÅ. Przewodnik po programach moÅ¼e byÄ niekompletny."
+
+msgid "No usable download file was created.\n{path}"
+msgstr "W wyniku pobierania nie powstał plik nadający się do użycia.\n{path}"
