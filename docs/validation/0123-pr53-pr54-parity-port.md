@@ -198,6 +198,21 @@ changes are log messages, which Rust core does not
 translate. `msgfmt --check` clean on all 13 catalogues (Mac
 gate; msgfmt is not installed on this VM).
 
+## Windows build failure after the v0.4.51 tag (2026-12-04)
+
+The v0.4.51 release run failed its Windows leg: `file_identity`'s Windows arm used
+`MetadataExt::volume_serial_number()` / `file_index()`, which are still unstable
+(`windows_by_handle`, rust-lang/rust#63010) and return `Option<u32>` / `Option<u64>`.
+The Mac gate never saw it — the arm is `cfg(windows)`-gated out on macOS/Linux.
+Fix (shipped as v0.4.52): Windows uses the size+mtime identity, like any platform
+without a device/inode pair. Verified before re-release with
+`cargo check -p iptv-core --target x86_64-pc-windows-gnu` and the matching clippy
+run on this VM (the windows-gnu std is installed in the toolchain).
+
+Lesson: a port that adds `cfg(windows)` code must be checked against the Windows
+target here (`cargo check -p iptv-core --target x86_64-pc-windows-gnu`) before the
+release run — the Mac gate does not cover Windows-only arms.
+
 ## Gate
 
 Run on Brandon's MacBook Air (heavy-compute routing), tree
