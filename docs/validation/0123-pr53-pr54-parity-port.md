@@ -200,4 +200,20 @@ gate; msgfmt is not installed on this VM).
 
 ## Gate
 
-(To be filled from the Mac gate run.)
+Run on Brandon's MacBook Air (heavy-compute routing), tree
+10ceb3a: `cargo fmt --all -- --check` clean; `cargo clippy
+--locked --workspace --all-targets -- -D warnings` clean
+(after fixing 7 findings from the first gate run: an
+i64-to-f64 precision-loss cast, a too-long
+`check_background`, a complex test-case type, unchecked
+`Instant` subtractions in the freshness test, and doc
+backticks); `cargo test --locked --workspace` 589 passed /
+0 failed (544 in iptv-core lib, incl. the 13 new tests);
+playlist parity PASS against the a29ad9a3 checkout;
+`msgfmt --check` clean on all 13 catalogues; `git diff
+--check` clean. The VM's libclang was missing (VM
+replacement wiped apt packages) and the dpkg lock was held
+by the platform replay, so the app-crate check ran only on
+the Mac. The Mac's `~/pyparity` clone had vanished since
+the #52 gate; it was re-cloned at the pin before the parity
+run.
