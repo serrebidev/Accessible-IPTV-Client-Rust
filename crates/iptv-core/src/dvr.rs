@@ -41,6 +41,20 @@ pub const TIME_REPEATS: &[&str] = &["daily", "weekly", "weekdays"];
 pub const UNREADABLE_WARNING: &str = "The recording schedule could not be read. The original file was preserved at {path}. Check your scheduled recordings before adding new ones.";
 pub const BLOCKED_WARNING: &str = "The recording schedule could not be read or backed up. Changes are disabled to protect the original file. Check the file permissions and available disk space, then restart the application.";
 const STOP_TIMEOUT_SECONDS: f64 = 1800.0;
+/// The provisional failure a stop timeout records (Python
+/// `_STOP_TIMEOUT_MESSAGE`): the recorder's real result may
+/// still replace it, nothing else may.
+const STOP_TIMEOUT_MESSAGE: &str = "Stop timed out.";
+
+/// Who is finishing a job (Python PR #56): the recorder's real
+/// result, the tick's stop-timeout snapshot, or a scheduler-side
+/// start/stop error.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FinishKind {
+    Result,
+    Timeout,
+    SchedulerError,
+}
 
 pub const DEFAULT_PRE_PADDING_MINUTES: i64 = 2;
 pub const DEFAULT_POST_PADDING_MINUTES: i64 = 5;
@@ -1595,7 +1609,14 @@ impl DvrSchedule {
                 STATUS_STOPPING => {
                     if let Some(since) = self.stopping_since.get(&id) {
                         if now - since > STOP_TIMEOUT_SECONDS {
-                            self.mark_finished_inner(&id, false, "", "Stop timed out.", now);
+                            self.mark_finished_inner(
+                                &id,
+                                false,
+                                "",
+                                STOP_TIMEOUT_MESSAGE,
+                                now,
+                                FinishKind::Timeout,
+                            );
                             changed = true;
                         }
                     }
@@ -1616,18 +1637,27 @@ impl DvrSchedule {
         output_path: &str,
         message: &str,
         now: f64,
+        kind: FinishKind,
     ) {
         self.stopping_since.remove(job_id);
         self.resolving.remove(job_id);
         let Some(job) = self.jobs.iter_mut().find(|j| j.id == job_id) else {
             return;
         };
+        let was_done = DONE_STATUSES.contains(&job.status.as_str());
+        // Python PR #56: only the recorder's real result may
+        // replace the provisional stop-timeout failure; a timeout
+        // snapshot or a scheduler-side error leaves a finished
+        // job exactly as it stands.
+        let late_result = kind == FinishKind::Result
+            && job.status == STATUS_FAILED
+            && job.message == STOP_TIMEOUT_MESSAGE;
+        if was_done && job.status != STATUS_CANCELED && !late_result {
+            return;
+        }
         job.recording_id = None;
         if !output_path.is_empty() {
             job.output_path = output_path.to_string();
-        }
-        if DONE_STATUSES.contains(&job.status.as_str()) && job.status != STATUS_CANCELED {
-            return;
         }
         if job.status != STATUS_CANCELED {
             job.status = if success {
@@ -1646,9 +1676,14 @@ impl DvrSchedule {
                 message.to_string()
             };
         }
-        let snapshot = self.jobs.iter().find(|j| j.id == job_id).cloned();
-        if let Some(job) = snapshot {
-            self.schedule_next_occurrence(&job, now);
+        // The timeout already queued the successor; the late
+        // result must not queue it a second time.
+        let schedule = !was_done || job.status == STATUS_CANCELED;
+        if schedule {
+            let snapshot = self.jobs.iter().find(|j| j.id == job_id).cloned();
+            if let Some(job) = snapshot {
+                self.schedule_next_occurrence(&job, now);
+            }
         }
     }
 
@@ -1661,7 +1696,24 @@ impl DvrSchedule {
         message: &str,
         now: f64,
     ) {
-        self.mark_finished_inner(job_id, success, output_path, message, now);
+        self.mark_finished_inner(
+            job_id,
+            success,
+            output_path,
+            message,
+            now,
+            FinishKind::Result,
+        );
+        self.save_logged();
+    }
+
+    /// Record a scheduler-side failure to start or stop a job
+    /// (Python `mark_finished(_scheduler_error=True)`, PR #56):
+    /// unlike a recorder result, it never replaces a job that
+    /// already finished — a job canceled while it was starting
+    /// stays canceled.
+    pub fn mark_finished_scheduler_error(&mut self, job_id: &str, message: &str, now: f64) {
+        self.mark_finished_inner(job_id, false, "", message, now, FinishKind::SchedulerError);
         self.save_logged();
     }
 
@@ -1678,7 +1730,14 @@ impl DvrSchedule {
         message: &str,
         now: f64,
     ) {
-        self.mark_finished_inner(job_id, success, output_path, message, now);
+        self.mark_finished_inner(
+            job_id,
+            success,
+            output_path,
+            message,
+            now,
+            FinishKind::Result,
+        );
         if matches!(outcome, STATUS_PARTIAL | STATUS_STOPPED) {
             if let Some(job) = self.jobs.iter_mut().find(|j| {
                 j.id == job_id && matches!(j.status.as_str(), STATUS_COMPLETED | STATUS_FAILED)
@@ -2915,6 +2974,42 @@ mod tests {
         assert_eq!(stop_actions, vec![DvrAction::Stop(due_id.clone())]);
         schedule.mark_finished(&due_id, true, "/tmp/x.mkv", "", 260.0);
         assert_eq!(schedule.get(&due_id).expect("due").status, STATUS_COMPLETED);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn late_recording_result_replaces_the_stop_timeout() {
+        // Python test_late_recording_result_replaces_timeout_and_is_written_once
+        // (PR #56): the tick's provisional timeout failure yields
+        // to the recorder's real result — once — while scheduler
+        // errors and later results leave the finished job alone.
+        let dir = std::env::temp_dir().join(format!("iptv-dvr-test-late-{}", std::process::id()));
+        let path = dir.join("scheduled_recordings.json");
+        let mut schedule = DvrSchedule::load(path, 0.0);
+        let chan = channel();
+        let job = build_job(&spec(&chan, "Due", 100, 200, 0, 0), 0.0).expect("j");
+        let id = job.id.clone();
+        schedule.add_job(job).unwrap();
+        schedule.tick(150.0);
+        schedule.tick(250.0); // Stop action: the job is stopping.
+        assert_eq!(schedule.get(&id).expect("j").status, STATUS_STOPPING);
+        schedule.tick(250.0 + STOP_TIMEOUT_SECONDS + 1.0);
+        let timed_out = schedule.get(&id).expect("j");
+        assert_eq!(timed_out.status, STATUS_FAILED);
+        assert_eq!(timed_out.message, STOP_TIMEOUT_MESSAGE);
+        // A scheduler error cannot replace the timeout either.
+        schedule.mark_finished_scheduler_error(&id, "start failed", 3000.0);
+        assert_eq!(schedule.get(&id).expect("j").message, STOP_TIMEOUT_MESSAGE);
+        // The recorder's real result replaces it.
+        schedule.mark_finished_with_outcome(&id, true, "partial", "/tmp/x.mkv", "", 3001.0);
+        let finished = schedule.get(&id).expect("j");
+        assert_eq!(finished.status, STATUS_PARTIAL);
+        assert_eq!(finished.output_path, "/tmp/x.mkv");
+        // And only once: a second result changes nothing.
+        schedule.mark_finished(&id, true, "/tmp/y.mkv", "again", 3002.0);
+        let settled = schedule.get(&id).expect("j");
+        assert_eq!(settled.status, STATUS_PARTIAL);
+        assert_eq!(settled.output_path, "/tmp/x.mkv");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

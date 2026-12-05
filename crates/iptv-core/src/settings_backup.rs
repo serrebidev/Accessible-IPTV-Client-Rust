@@ -625,7 +625,17 @@ pub fn apply_pending(targets: &RestoreTargets, now: f64) -> Result<bool, String>
             _ => {}
         }
     }
-    std::fs::remove_file(&pending).map_err(|e| e.to_string())?;
+    // Python PR #56: the restore has committed once every file
+    // is written — a journal unlink that fails here is logged,
+    // not raised, so a completed restore is never reported as
+    // refused (the leftover journal simply replays the same
+    // restore on the next start).
+    if let Err(error) = std::fs::remove_file(&pending) {
+        crate::applog::warn(
+            "backup",
+            &format!("Could not remove the applied restore journal: {error}"),
+        );
+    }
     Ok(true)
 }
 

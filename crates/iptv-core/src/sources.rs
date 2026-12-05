@@ -196,10 +196,17 @@ pub fn load_merged_with(
     let mut first_failure: Option<LoadFailure> = None;
     let mut stale_sources: Vec<String> = Vec::new();
     let mut guide_urls: Vec<(String, Vec<String>)> = Vec::new();
-    let mut seen: std::collections::HashSet<(String, String, String, String)> =
+    let mut seen: std::collections::HashSet<(String, String, String, String, String)> =
         std::collections::HashSet::new();
     let mut push_unique = |channels: &mut Vec<Channel>, parsed: Vec<Channel>, scope: &str| {
         for channel in parsed {
+            // Python PR #56: Stalker rows are distinguished by
+            // their portal identity as well — two rows sharing a
+            // name, an (empty) URL and an account are still two
+            // channels when the portal ids differ.
+            let portal = crate::reminders::portal_identity(&channel)
+                .map(|parts| parts.join("\u{1f}"))
+                .unwrap_or_default();
             let key = (
                 scope.to_string(),
                 channel.name.clone(),
@@ -209,6 +216,7 @@ pub fn load_merged_with(
                     .get("provider-id")
                     .cloned()
                     .unwrap_or_default(),
+                portal,
             );
             if seen.insert(key) {
                 channels.push(channel);

@@ -192,6 +192,36 @@ pub fn category_path_parts(label: &str) -> Vec<String> {
     }
 }
 
+/// The tree path of one imported group as (node key, display
+/// text) parts (Python `category_path`, PR #56): when the first
+/// part reads exactly like a built-in node's label — the All
+/// Channels or Favorites label in the UI's language — that part
+/// takes its own node key and a " — {playlist}" display suffix,
+/// so the imported category never shares the built-in's tree
+/// node or its selection.
+#[must_use]
+pub fn group_tree_path(
+    group: &str,
+    all_label: &str,
+    favorites_label: &str,
+    playlist_word: &str,
+) -> Vec<(String, String)> {
+    let mut parts: Vec<(String, String)> = category_path_parts(group)
+        .into_iter()
+        .map(|part| (part.clone(), part))
+        .collect();
+    if let Some(first) = parts.first_mut() {
+        if first.1 == all_label || first.1 == favorites_label {
+            let name = first.1.clone();
+            *first = (
+                format!("category:{name}"),
+                format!("{name} — {playlist_word}"),
+            );
+        }
+    }
+    parts
+}
+
 /// A label's trailing " (digits)" count suffix, "" when absent
 /// (Python's `_COUNT_SUFFIX`).
 #[must_use]
@@ -227,6 +257,31 @@ pub fn category_leaf_text(label: &str, last_part: &str) -> String {
 mod tests {
     use super::*;
     use crate::parse_m3u;
+
+    #[test]
+    fn imported_categories_do_not_share_the_builtin_tree_nodes() {
+        // Python test_imported_categories_do_not_share_the_
+        // builtin_tree_nodes (PR #56): a group literally named
+        // like a built-in takes its own node key and a
+        // " — Playlist" display suffix; other groups pass
+        // through untouched.
+        let path = group_tree_path("Favorites", "All Channels", "Favorites", "Playlist");
+        assert_eq!(
+            path,
+            vec![(
+                "category:Favorites".to_string(),
+                "Favorites — Playlist".to_string()
+            )]
+        );
+        let path = group_tree_path("All Channels", "All Channels", "Favorites", "Playlist");
+        assert_eq!(path[0].0, "category:All Channels");
+        let path = group_tree_path("News", "All Channels", "Favorites", "Playlist");
+        assert_eq!(path, vec![("News".to_string(), "News".to_string())]);
+        // Only the FIRST part is special: a subgroup may reuse
+        // the name freely.
+        let path = group_tree_path("News > Favorites", "All Channels", "Favorites", "Playlist");
+        assert_eq!(path[1], ("Favorites".to_string(), "Favorites".to_string()));
+    }
 
     fn sample() -> Vec<Channel> {
         parse_m3u(

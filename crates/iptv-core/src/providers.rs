@@ -613,55 +613,9 @@ impl StalkerClient {
             .unwrap_or_default();
         let mut channels = Vec::new();
         for row in &rows {
-            let name = string_field(row, "name")
-                .or_else(|| string_field(row, "tv_genre_title"))
-                .unwrap_or_default();
-            let cmd = string_field(row, "cmd").unwrap_or_default();
-            if name.is_empty() || cmd.is_empty() {
-                continue;
+            if let Some(channel) = stalker_channel(row, self.cfg.provider_id.as_deref()) {
+                channels.push(channel);
             }
-            let group = string_field(row, "tv_genre_title")
-                .or_else(|| string_field(row, "tv_genre_id"))
-                .unwrap_or_else(|| "Stalker".to_string());
-            let mut attrs = BTreeMap::new();
-            attrs.insert("provider-type".to_string(), "stalker".to_string());
-            if let Some(id) = &self.cfg.provider_id {
-                attrs.insert("provider-id".to_string(), id.clone());
-                // B01: scope tag, as with the Xtream mapper.
-                attrs.insert(
-                    crate::sources::PLAYLIST_ID_ATTRIBUTE.to_string(),
-                    id.clone(),
-                );
-            }
-            attrs.insert("cmd".to_string(), cmd);
-            for key in [
-                "use_http_tmp_link",
-                "id",
-                "number",
-                "allow_timeshift",
-                "archive",
-            ] {
-                if let Some(v) = row.get(key) {
-                    attrs.insert(key.to_string(), value_text(v));
-                }
-            }
-            if let Some(days) = row.get("tv_archive_duration") {
-                if !value_text(days).is_empty() {
-                    attrs.insert("catchup-days".to_string(), value_text(days));
-                }
-            }
-            if truthy(row.get("allow_timeshift")) || truthy(row.get("archive")) {
-                attrs.insert("catchup".to_string(), "stalker".to_string());
-            }
-            channels.push(Channel {
-                name: name.clone(),
-                group,
-                url: String::new(),
-                tvg_id: string_field(row, "epg_id").unwrap_or_default(),
-                tvg_name: string_field(row, "display_name").unwrap_or(name),
-                tvg_logo: String::new(),
-                unknown_attributes: attrs,
-            });
         }
         let epg_urls = if self.cfg.auto_epg {
             vec![format!("{}/xmltv.php", self.base)]
@@ -888,6 +842,69 @@ fn portal_link(payload: &Value) -> Option<String> {
     }
 }
 
+/// One portal row as a channel (the row mapping inside
+/// `StalkerClient::fetch_channels`): None for a row that names
+/// nothing playable (Python PR #56: stripped name, and `cmd`
+/// must be a non-empty string).
+fn stalker_channel(row: &Value, provider_id: Option<&str>) -> Option<Channel> {
+    let name = string_field(row, "name")
+        .or_else(|| string_field(row, "tv_genre_title"))
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    let cmd = row
+        .get("cmd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .unwrap_or_default();
+    if name.is_empty() || cmd.is_empty() {
+        return None;
+    }
+    let group = string_field(row, "tv_genre_title")
+        .or_else(|| string_field(row, "tv_genre_id"))
+        .unwrap_or_else(|| "Stalker".to_string());
+    let mut attrs = BTreeMap::new();
+    attrs.insert("provider-type".to_string(), "stalker".to_string());
+    if let Some(id) = provider_id {
+        attrs.insert("provider-id".to_string(), id.to_string());
+        // B01: scope tag, as with the Xtream mapper.
+        attrs.insert(
+            crate::sources::PLAYLIST_ID_ATTRIBUTE.to_string(),
+            id.to_string(),
+        );
+    }
+    attrs.insert("cmd".to_string(), cmd);
+    for key in [
+        "use_http_tmp_link",
+        "id",
+        "number",
+        "allow_timeshift",
+        "archive",
+    ] {
+        if let Some(v) = row.get(key) {
+            attrs.insert(key.to_string(), value_text(v));
+        }
+    }
+    if let Some(days) = row.get("tv_archive_duration") {
+        if !value_text(days).is_empty() {
+            attrs.insert("catchup-days".to_string(), value_text(days));
+        }
+    }
+    if truthy(row.get("allow_timeshift")) || truthy(row.get("archive")) {
+        attrs.insert("catchup".to_string(), "stalker".to_string());
+    }
+    Some(Channel {
+        name: name.clone(),
+        group,
+        url: String::new(),
+        tvg_id: string_field(row, "epg_id").unwrap_or_default(),
+        tvg_name: string_field(row, "display_name").unwrap_or(name),
+        tvg_logo: String::new(),
+        unknown_attributes: attrs,
+    })
+}
+
 fn string_field(row: &Value, key: &str) -> Option<String> {
     row.get(key).map(value_text).filter(|s| !s.is_empty())
 }
@@ -1099,7 +1116,13 @@ enum ResolveJob {
 pub enum ProviderEvent {
     Loaded {
         channels: Vec<Channel>,
-        epg_urls: Vec<String>,
+        /// Each loaded account's guide outcome (Python PR #56):
+        /// the account key with Some(guides) when its refresh
+        /// produced an answer (possibly an empty list), or None
+        /// when it failed outright — the app keeps the guides it
+        /// already has for a failed account and drops the guides
+        /// of accounts no longer configured.
+        epg_guides: Vec<(String, Option<Vec<String>>)>,
         failures: Vec<String>,
     },
     /// A resolution finished; `request` correlates the result
@@ -1163,7 +1186,7 @@ fn handle_load(
     Vec<(String, ProviderAccount, std::sync::Arc<Client>)>,
 ) {
     let mut channels = Vec::new();
-    let mut epg_urls = Vec::new();
+    let mut epg_guides = Vec::new();
     let mut failures = Vec::new();
     let mut built = Vec::new();
     for account in accounts {
@@ -1172,18 +1195,18 @@ fn handle_load(
         match &account {
             ProviderAccount::Xtream(cfg) => {
                 let client = XtreamClient::new(cfg.clone());
-                let (found, urls, fails) = load_xtream_account(&client, cfg, cache_dir, force);
+                let (found, urls, fails, ok) = load_xtream_account(&client, cfg, cache_dir, force);
                 channels.extend(found);
-                epg_urls.extend(urls);
+                epg_guides.push((key.clone(), ok.then_some(urls)));
                 failures.extend(fails);
                 built.push((key, account, std::sync::Arc::new(Client::Xtream(client))));
             }
             ProviderAccount::Stalker(cfg) => {
                 let client = StalkerClient::new(cfg.clone());
-                let (found, urls, fails) =
+                let (found, urls, fails, ok) =
                     load_stalker_account(&client, cfg, cache_dir, now, force);
                 channels.extend(found);
-                epg_urls.extend(urls);
+                epg_guides.push((key.clone(), ok.then_some(urls)));
                 failures.extend(fails);
                 built.push((key, account, std::sync::Arc::new(Client::Stalker(client))));
             }
@@ -1192,7 +1215,7 @@ fn handle_load(
     (
         ProviderEvent::Loaded {
             channels,
-            epg_urls,
+            epg_guides,
             failures,
         },
         built,
@@ -1235,7 +1258,7 @@ fn load_xtream_account(
     cfg: &XtreamConfig,
     cache_dir: Option<&std::path::Path>,
     force: bool,
-) -> (Vec<Channel>, Vec<String>, Vec<String>) {
+) -> (Vec<Channel>, Vec<String>, Vec<String>, bool) {
     let cache_file = cache_dir.map(|dir| {
         crate::cache::file_for(
             dir,
@@ -1261,7 +1284,7 @@ fn load_xtream_account(
         Ok(text) => {
             let mut parsed = crate::parse_m3u(&text);
             tag_xtream_channels(&mut parsed, cfg);
-            (parsed, client.epg_urls(), Vec::new())
+            (parsed, client.epg_urls(), Vec::new(), true)
         }
         Err(error) => {
             let stale = cache_file
@@ -1278,12 +1301,14 @@ fn load_xtream_account(
                             "{}: {error}; using the cached playlist",
                             client.describe()
                         )],
+                        true,
                     )
                 }
                 None => (
                     Vec::new(),
                     Vec::new(),
                     vec![format!("{}: {error}", client.describe())],
+                    false,
                 ),
             }
         }
@@ -1298,7 +1323,7 @@ fn load_stalker_account(
     cache_dir: Option<&std::path::Path>,
     now: i64,
     force: bool,
-) -> (Vec<Channel>, Vec<String>, Vec<String>) {
+) -> (Vec<Channel>, Vec<String>, Vec<String>, bool) {
     let cache_file = cache_dir.map(|dir| {
         crate::cache::file_for(
             dir,
@@ -1319,7 +1344,7 @@ fn load_stalker_account(
     };
     if !force {
         if let Some((found, urls)) = read_cache(true) {
-            return (found, urls, Vec::new());
+            return (found, urls, Vec::new(), true);
         }
     }
     match client.fetch_channels(now) {
@@ -1331,7 +1356,7 @@ fn load_stalker_account(
                 });
                 let _ = crate::cache::write(path, &payload.to_string());
             }
-            (found, urls, Vec::new())
+            (found, urls, Vec::new(), true)
         }
         Err(error) => match read_cache(false) {
             Some((found, urls)) => (
@@ -1341,11 +1366,13 @@ fn load_stalker_account(
                     "{}: {error}; using the cached channel list",
                     client.describe()
                 )],
+                true,
             ),
             None => (
                 Vec::new(),
                 Vec::new(),
                 vec![format!("{}: {error}", client.describe())],
+                false,
             ),
         },
     }
@@ -2200,6 +2227,26 @@ mod tests {
         let name = string_field(&row, "name").expect("name");
         assert_eq!(name, "Portal News");
         assert!(truthy(row.get("archive")));
+    }
+
+    #[test]
+    fn stalker_rows_need_a_string_cmd_and_a_name() {
+        // Python PR #56 (test_stalker_refresh_preserves_same_name_
+        // channels_and_normalizes_genres): a numeric cmd row is
+        // skipped, the name is stripped, and a numeric genre id
+        // becomes its text.
+        let good = serde_json::json!({
+            "name": "  Portal News  ", "cmd": "ffmpeg http://x/1", "tv_genre_id": 5
+        });
+        let channel = stalker_channel(&good, Some("portal-a")).expect("channel");
+        assert_eq!(channel.name, "Portal News");
+        assert_eq!(channel.group, "5");
+        let numeric_cmd = serde_json::json!({"name": "N", "cmd": 42});
+        assert!(stalker_channel(&numeric_cmd, None).is_none());
+        let blank_cmd = serde_json::json!({"name": "N", "cmd": "  "});
+        assert!(stalker_channel(&blank_cmd, None).is_none());
+        let blank_name = serde_json::json!({"name": "   ", "cmd": "ffmpeg http://x/1"});
+        assert!(stalker_channel(&blank_name, None).is_none());
     }
 
     #[test]

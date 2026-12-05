@@ -864,6 +864,17 @@ impl LaunchGate {
     pub const fn generation(&self) -> u64 {
         self.generation
     }
+
+    /// Release the debounce for a launch that failed to start
+    /// (Python PR #56): an immediate retry is accepted. Only the
+    /// current generation may clear the guard — a newer launch
+    /// may have started while the old one was failing.
+    pub fn release(&mut self, generation: u64) {
+        if generation == self.generation {
+            self.last_ms = 0;
+            self.last_key = (String::new(), String::new(), String::new());
+        }
+    }
 }
 
 /// Session state an engine reports and the UI announces.
@@ -1540,6 +1551,22 @@ mod tests {
         assert_eq!(gate.accept("VLC", "vlc", "http://s", 1_500), None);
         assert_eq!(gate.accept("VLC", "vlc", "http://other", 1_600), Some(2));
         assert_eq!(gate.accept("VLC", "vlc", "http://s", 2_000), Some(3));
+    }
+
+    #[test]
+    fn failed_plain_launch_can_be_retried_without_debounce() {
+        // Python test_failed_plain_launch_can_be_retried_without_debounce
+        // (PR #56): releasing the current generation frees the
+        // retry; releasing a stale one does not.
+        let mut gate = LaunchGate::default();
+        let first = gate.accept("VLC", "vlc", "http://s", 1_000).expect("g1");
+        gate.release(first);
+        let second = gate.accept("VLC", "vlc", "http://s", 1_100).expect("g2");
+        assert_eq!(gate.accept("VLC", "vlc", "http://s", 1_200), None);
+        gate.release(first); // stale: the newer launch keeps its guard
+        assert_eq!(gate.accept("VLC", "vlc", "http://s", 1_300), None);
+        gate.release(second);
+        assert!(gate.accept("VLC", "vlc", "http://s", 1_400).is_some());
     }
 
     #[test]

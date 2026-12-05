@@ -668,6 +668,11 @@ struct Wiring {
     /// playlist headers): merged with the user's own `epgs` by
     /// `effective_epg_sources` (audit E01).
     epg_extra_sources: Rc<RefCell<Vec<String>>>,
+    /// Provider-discovered guide URLs per account key (Python
+    /// PR #56): a successful refresh replaces the account's
+    /// guides, a failed one keeps them, and an account that is
+    /// no longer loaded loses them.
+    provider_epg_by_source: Rc<RefCell<std::collections::BTreeMap<String, Vec<String>>>>,
     /// The source list of the in-flight guide load, recorded on
     /// completion as the imported-sources hash (audit E03).
     epg_inflight_sources: Rc<RefCell<Vec<String>>>,
@@ -1555,6 +1560,7 @@ fn bind_browser(
         epg_deferred: Rc::new(std::cell::Cell::new(false)),
         epg_rows,
         epg_extra_sources: Rc::new(RefCell::new(Vec::new())),
+        provider_epg_by_source: Rc::new(RefCell::new(std::collections::BTreeMap::new())),
         epg_inflight_sources: Rc::new(RefCell::new(Vec::new())),
         epg_recheck: Rc::new(std::cell::Cell::new(false)),
         epg_import_notify: Rc::new(std::cell::Cell::new(false)),
@@ -2892,10 +2898,8 @@ fn retry_dvr_resolves(wiring: &Wiring, now: f64) {
         }
         if job.stop_ts > 0.0 && now >= job.stop_ts {
             wiring.dvr_resolve.borrow_mut().remove(&job_id);
-            wiring.dvr.borrow_mut().mark_finished(
+            wiring.dvr.borrow_mut().mark_finished_scheduler_error(
                 &job_id,
-                false,
-                "",
                 "Could not resolve the stream link in time.",
                 now,
             );
@@ -2949,10 +2953,8 @@ fn handle_dvr_resolve(
             status.set_label("The portal did not answer; the scheduled recording will retry.");
         } else {
             wiring.dvr_resolve.borrow_mut().remove(job_id);
-            wiring.dvr.borrow_mut().mark_finished(
+            wiring.dvr.borrow_mut().mark_finished_scheduler_error(
                 job_id,
-                false,
-                "",
                 "Could not resolve the stream link in time.",
                 now,
             );
@@ -2962,10 +2964,8 @@ fn handle_dvr_resolve(
     };
     wiring.dvr_resolve.borrow_mut().remove(job_id);
     if job.stop_ts > 0.0 && now >= job.stop_ts {
-        wiring.dvr.borrow_mut().mark_finished(
+        wiring.dvr.borrow_mut().mark_finished_scheduler_error(
             job_id,
-            false,
-            "",
             "The recording window closed before the stream link was ready.",
             now,
         );
@@ -2986,7 +2986,7 @@ fn poll_providers(wiring: &Wiring, controls: Controls, frame: Frame) {
         match event {
             ProviderEvent::Loaded {
                 channels,
-                epg_urls,
+                epg_guides,
                 failures,
             } => {
                 wiring.provider_pending.set(false);
@@ -3005,14 +3005,34 @@ fn poll_providers(wiring: &Wiring, controls: Controls, frame: Frame) {
                     ));
                     assert!(wiring.timer.start(50, false));
                 }
-                if !epg_urls.is_empty() {
+                // Python PR #56: guides are tracked per account —
+                // a successful refresh replaces the account's
+                // guides (an account that turned its guide off
+                // contributes none), a failed one keeps what it
+                // had, and an account absent from this load loses
+                // its guides with its channels.
+                let guides_changed = {
+                    let mut by_source = wiring.provider_epg_by_source.borrow_mut();
+                    let before = by_source.clone();
+                    by_source.retain(|key, _| epg_guides.iter().any(|(loaded, _)| loaded == key));
+                    for (key, outcome) in &epg_guides {
+                        if let Some(urls) = outcome {
+                            by_source.insert(key.clone(), urls.clone());
+                        }
+                    }
+                    *by_source != before
+                };
+                if guides_changed {
                     // Provider-discovered guides join the source
                     // list (audit E01); the load itself reads the
                     // merged effective list.
                     let mut extra = wiring.epg_extra_sources.borrow_mut();
-                    for url in epg_urls {
-                        if !extra.contains(&url) {
-                            extra.push(url);
+                    extra.clear();
+                    for urls in wiring.provider_epg_by_source.borrow().values() {
+                        for url in urls {
+                            if !extra.contains(url) {
+                                extra.push(url.clone());
+                            }
                         }
                     }
                     drop(extra);
@@ -5708,10 +5728,8 @@ fn start_dvr_job(wiring: &Wiring, status: Status, job_id: &str, now: f64) {
                 ));
             }
             _ => {
-                wiring.dvr.borrow_mut().mark_finished(
+                wiring.dvr.borrow_mut().mark_finished_scheduler_error(
                     job_id,
-                    false,
-                    "",
                     "This channel has no stream link to record.",
                     now,
                 );
@@ -5748,10 +5766,8 @@ fn record_dvr_channel(
         true,
         cast_url.as_deref(),
     ) {
-        wiring.dvr.borrow_mut().mark_finished(
+        wiring.dvr.borrow_mut().mark_finished_scheduler_error(
             &job.id,
-            false,
-            "",
             iptv_core::catchup_direct::ONE_STREAM_REFUSAL,
             now,
         );
@@ -5801,7 +5817,7 @@ fn record_dvr_channel(
             wiring
                 .dvr
                 .borrow_mut()
-                .mark_finished(&job.id, false, "", &error, now);
+                .mark_finished_scheduler_error(&job.id, &error, now);
         }
     }
 }
@@ -6007,10 +6023,8 @@ fn run_dvr_actions(wiring: &Wiring, status: Status, now: f64, actions: Vec<DvrAc
                 data,
             } => {
                 if provider_id.is_empty() {
-                    wiring.dvr.borrow_mut().mark_finished(
+                    wiring.dvr.borrow_mut().mark_finished_scheduler_error(
                         &job_id,
-                        false,
-                        "",
                         "Scheduled recording has no provider account.",
                         now,
                     );
@@ -6930,8 +6944,32 @@ fn show_items(items_box: ListBox, showing: &[VodItem]) {
 /// Fill the items list and select `selection` (Back restores the
 /// row the user opened, spec 0006).
 fn show_items_at(items_box: ListBox, showing: &[VodItem], selection: usize) {
-    let names: Vec<String> = showing.iter().map(|i| i.name.clone()).collect();
-    fill_items(items_box, &names, selection);
+    // Python PR #56 (_vod_show_items): rows whose name repeats
+    // in the list are told apart with the same label passes as
+    // the history lists — source first, then a Variant number —
+    // and a channel-backed row whose label differs from its
+    // name shows the label. (The history-alias pass has no VOD
+    // counterpart here; the window holds no favorites handle.)
+    let names: Vec<String> = showing
+        .iter()
+        .map(|item| {
+            item.channel
+                .as_ref()
+                .map_or_else(|| item.name.clone(), |channel| channel.name.clone())
+        })
+        .collect();
+    let sources: Vec<Option<String>> = showing
+        .iter()
+        .map(|item| item.source_id.clone().or_else(|| item.provider_id.clone()))
+        .collect();
+    let labels = iptv_core::favorites::label_passes(
+        names,
+        &sources,
+        &std::collections::BTreeMap::new(),
+        &tr("Source {number}"),
+        &tr("Variant {number}"),
+    );
+    fill_items(items_box, &labels, selection);
 }
 
 /// Fill the items list with search-result rows (title, type,
@@ -7118,6 +7156,9 @@ struct CastUi {
 struct ActiveCast {
     device: CastDevice,
     source_url: String,
+    /// The cast request token (Python PR #56): only the
+    /// completion for THIS request may adopt or clear it.
+    request: u64,
 }
 
 #[derive(Default)]
@@ -7260,16 +7301,17 @@ fn bind_cast_buttons(
                     None => clean_url,
                 }
             };
-            view.borrow_mut().pending_cast = Some(ActiveCast {
-                device: device.clone(),
-                source_url,
-            });
-            worker.play(
+            let request = worker.play(
                 device.clone(),
                 play_url,
                 channel.name.clone(),
                 Some(probed_mime),
             );
+            view.borrow_mut().pending_cast = Some(ActiveCast {
+                device: device.clone(),
+                source_url,
+                request,
+            });
             pending.set(true);
             assert!(timer.start(50, false));
             status.set_label(&trf(
@@ -7391,25 +7433,52 @@ fn poll_cast(wiring: &Wiring, status: Status) {
                 }
                 status.set_label("Cast device search finished.");
             }
-            CastEvent::Played(Ok(name)) => {
+            CastEvent::Played(request, Ok(name)) => {
                 // N20: the worker confirmed the cast — it is
                 // the live session the refusals consult.
+                // Python PR #56: only the CURRENT request's
+                // completion adopts the pending cast; a
+                // superseded play finishing late changes
+                // nothing.
                 let mut view = ui.view.borrow_mut();
-                if let Some(pending) = view.pending_cast.take() {
-                    if pending.device.name == name {
-                        view.active_cast = Some(pending);
+                let current = view
+                    .pending_cast
+                    .as_ref()
+                    .is_some_and(|pending| pending.request == request);
+                if current {
+                    if let Some(pending) = view.pending_cast.take() {
+                        if pending.device.name == name {
+                            view.active_cast = Some(pending);
+                        }
                     }
                 }
                 drop(view);
-                ui.status
-                    .set_label(&trf("Casting to {name}.", &[("name", &name)]));
-                status.set_label(&trf("Casting to {name}.", &[("name", &name)]));
+                if current {
+                    ui.status
+                        .set_label(&trf("Casting to {name}.", &[("name", &name)]));
+                    status.set_label(&trf("Casting to {name}.", &[("name", &name)]));
+                }
             }
-            CastEvent::Played(Err(error)) => {
-                ui.view.borrow_mut().pending_cast = None;
+            CastEvent::Played(request, Err(error)) => {
+                // Python PR #56: a superseded request's failure
+                // is logged, but it neither clears the newer
+                // pending cast nor reports over it.
+                let current = {
+                    let mut view = ui.view.borrow_mut();
+                    let current = view
+                        .pending_cast
+                        .as_ref()
+                        .is_some_and(|pending| pending.request == request);
+                    if current {
+                        view.pending_cast = None;
+                    }
+                    current
+                };
                 iptv_core::applog::error("cast", &format!("Casting failed: {error}"));
-                ui.status
-                    .set_label(&trf("Casting failed: {error}", &[("error", &error)]));
+                if current {
+                    ui.status
+                        .set_label(&trf("Casting failed: {error}", &[("error", &error)]));
+                }
             }
             CastEvent::Stopped(name) => {
                 let mut view = ui.view.borrow_mut();
@@ -7464,6 +7533,7 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         epg_deferred: Rc::clone(&wiring.epg_deferred),
         epg_rows: Rc::clone(&wiring.epg_rows),
         epg_extra_sources: Rc::clone(&wiring.epg_extra_sources),
+        provider_epg_by_source: Rc::clone(&wiring.provider_epg_by_source),
         epg_inflight_sources: Rc::clone(&wiring.epg_inflight_sources),
         epg_recheck: Rc::clone(&wiring.epg_recheck),
         epg_import_notify: Rc::clone(&wiring.epg_import_notify),
@@ -10940,8 +11010,11 @@ fn ensure_guide_ui(slot: &Rc<RefCell<Option<GuideUi>>>) -> GuideUi {
                 return;
             }
             let guide = guide.borrow();
-            let haystack = guide.text.to_lowercase();
-            let needle = query.to_lowercase();
+            // Python PR #56: fold without changing length, so
+            // the caret lands on the match in the original text;
+            // a Turkish guide folds its I pairs within themselves.
+            let haystack = iptv_core::guide::fold_guide_text(&guide.text, &guide.language);
+            let needle = iptv_core::guide::fold_guide_text(&query, &guide.language);
             match haystack.find(&needle) {
                 Some(byte_index) => {
                     let char_index = haystack[..byte_index].chars().count();
@@ -12110,9 +12183,9 @@ fn launch_external(
         .borrow_mut()
         .gate
         .accept(name, exe, &request.url, now_ms());
-    if accepted.is_none() {
+    let Some(generation) = accepted else {
         return false; // Debounced duplicate, as in Python: accepted silently.
-    }
+    };
     let argv = external_argv(name, exe, &request.url, &ipc);
     match iptv_core::hidden_command(&argv[0]).args(&argv[1..]).spawn() {
         Ok(_) => {
@@ -12123,6 +12196,9 @@ fn launch_external(
             true
         }
         Err(error) => {
+            // Python PR #56: a plain launch failure releases its
+            // debounce at once, so the retry is not swallowed.
+            player.borrow_mut().gate.release(generation);
             status.set_label(&trf(
                 "Could not start {name}: {error}",
                 &[("name", name), ("error", &error.to_string())],
@@ -24024,6 +24100,7 @@ fn open_recent_channels(wiring: &Wiring, status: Status) {
         &aliases,
         &tr("Source {number}"),
         &tr("IPTV Stream"),
+        &tr("Variant {number}"),
     );
     list.set_items(&labels.iter().map(String::as_str).collect::<Vec<_>>());
     list.set_selection(0, true);
@@ -30750,7 +30827,7 @@ fn open_whats_new(wiring: &Wiring, status: Status) {
 }
 
 /// The What's New text for the running version (updated per release).
-const WHATS_NEW_TEXT: &str = "Version 0.4.54 fixes the release build: two functions that grew with the latest recording fixes crossed the project’s code-quality line limit, so the 0.4.53 release failed its checks and was never published. Nothing else changes from 0.4.53.\n\nVersion 0.4.53 Recording, shutdown and reminder fixes from the Python client’s latest update. Shutting down after recordings is now armed only for the current run and only when the setting actually saves: a setting left on by an earlier run no longer powers the machine off after the next recording, and when the setting cannot be saved the app says so instead of pretending. A catch-up download that ends early is judged against the programme’s real length, and when it retries, the part already downloaded is kept as its own file instead of being thrown away. A title you save for a recording in the Recording Library now survives the recording’s own late metadata, and renaming or trashing works from the newest library entry. A reminder answer now applies only to the reminder that was shown, so editing a reminder while its alert is open cannot acknowledge or re-arm the wrong one. Saved searches scoped to one exact stream now find and open that stream, and a failed download’s explanation now starts with the recording log’s first error.\n\nVersion 0.4.52 fixes the Windows build: the recording-library restore check used metadata accessors that are still unstable on Windows, so Windows now identifies a file by size and modification time.\n\nVersion 0.4.51 Recording, subtitle, guide and account fixes from the Python client’s latest updates. Shutting down after recordings now waits for recordings that are still finishing and for catch-up downloads being prepared, and re-checks before asking the system to shut down, so a recording that starts during the countdown no longer loses to the shutdown. A catch-up download that finishes without a usable file now says so plainly instead of failing silently. Seeks now verify against the media clock with a tolerance that fits the distance moved. Hungarian subtitles in Windows-1250 files now decode with the right accented letters when the app language is Hungarian. A settings backup in another language now stages by its real size, so a backup the Python client accepts is no longer refused here. An Xtream account whose server reports no expiry date now says so instead of claiming it never expires. Catch-up windows now handle unusable day counts, weekly recordings survive the autumn clock change, restoring a recording from the trash now checks the file at every step and keeps the library index intact when another file is already there, and recording titles that look like web addresses are kept as titles. Settings backups also accept older numeric recording ids and restore the rest of the schedule when one recording’s next occurrence cannot be computed.\n\nVersion 0.4.50 Linux screen readers now announce the Categories tree rows and expansion state. Use Left and Right to collapse or expand groups, and type a letter to jump to a category.\n\nVersion 0.4.49 The Linux package now runs on Debian 13, Fedora 45 and newer distributions. It used to need a newer system library than Debian 13 has and image libraries under names only Ubuntu uses, so it would not start there. Its built-in player now carries the video and audio decoders it needs, so playback no longer depends on which ffmpeg version your distribution ships.\n\nVersion 0.4.48 Guide import hardening from the Python client: only programmes and channels that sit directly under the guide’s root element are imported now. Extra metadata blocks that reuse those element names can no longer rename a channel, replace a programme, or make a source with no real channel list count as loaded.\n\nVersion 0.4.47 Hungarian polish from the Python client: the two partial guide import messages take Tibor’s revised Hungarian wording, and the Hungarian guide gains his paragraph explaining what a partial import reports and that a source that fails to load keeps its previously stored data.\n\nVersion 0.4.46 Data preservation fixes from the Python client: a finished download no longer overwrites a file another program created at its destination while it was downloading — the download is kept and reported at its temporary path instead; a settings file containing an out-of-range number now recovers just that setting instead of being set aside as corrupt; saved playlist and guide source lists are cleaned to their valid entries whenever settings load or save; and an encrypted settings backup is now size-checked after encryption, so a backup the app accepts can always be restored.\n\nVersion 0.4.45 The user guide now covers the recording and guide features that were missing from it: Skip This Occurrence, Repeat on Weekdays, Padding for This Recording and Find Another Airing in Scheduled Recordings, Assign Programme Guide, exporting and importing favourite lists, Recording Conflicts, Recording Problem Times, and Help > Report an issue. The casting section no longer says Chromecast is unsupported: Chromecast casting has worked since 0.4.18, and the guide now says so in all 14 languages.\n\nVersion 0.4.44 Guide, recording and playback fixes from the Python client: automatic guide imports now arrive on schedule even while the window sits in the tray, a guide download that resumes after an interruption is verified end to end so two different copies can never be spliced together, deleting a saved position in Continue Watching while it plays no longer lets the position come back, a stopped channel keeps counting against its provider’s connection limit until playback has fully stopped, and right-clicking a row in Scheduled Recordings now selects the row the menu acts on.\n\nVersion 0.4.43 Recording, playback and schedule fixes from the Python client: a recording schedule that cannot be saved now warns you once and keeps retrying, guide imports only count as fresh when every source loaded and say so when one is partial, Go to Channel Number asks which channel when a number appears more than once, and the Recording Library shows each folder as soon as it is scanned instead of waiting for the slowest one.\n\nVersion 0.4.42 The Hungarian translation of the newest recording features is polished, matching the Python client’s wording.\n\nVersion 0.4.41 Scheduled Recordings gains a filter: Ctrl+F searches by title or channel, and the view selector shows the next seven days, failed and partial recordings, or paused rules. Recording Notifications chooses a dialog, an announcement, or history only for successful starts and finishes, and a recording that misses part of its scheduled time now says so. The playback queue keeps an item until playback really starts, and the queue editor can save, load and delete named queues. The player gains Save Subtitle Transcript, Save Selected Subtitles in the subtitle search, and Save Recording Excerpt, which writes a bookmarked range of a local recording to a new MKV in the background.\n\nVersion 0.4.40 The Hungarian translation is polished throughout, and the user guide now covers the newest recording features in every language: pausing a recording rule, reviewing guide time changes for reminders, recording playback speed and subtitle text search.\n\nVersion 0.4.39 Recording rules can pause from Scheduled Recordings, reminders can follow programme moves in the guide, and exiting now lets recordings in progress finish after naming them and asking first. Stalker channels connect in the background with a Playback Error box when the portal fails, the Recording Library scans each folder on its own worker and always plays finished recordings inside the app at the saved position, and the player gains Recording Playback Speed and Find Text in Recording Subtitles for local recordings.\n\nVersion 0.4.33 When a stream cannot be recovered, the Stream Lost message now appears once. Before, closing it could open another one, over and over.\n\nVersion 0.4.32The built-in player can now boost volume up to 200 percent for quiet streams: the slider, volume keys and mouse wheel all run to 200, matching the Python client.\n\nVersion 0.4.31 Help > About now has a separate link for each of GitHub, Forgejo, the projects site, Telegram and the full credits: Tab reaches each one and Enter or Space opens it.\n\nVersion 0.4.30 Help > About now lists the author, the GitHub and Forgejo pages, the projects site and the Telegram channel, and points to CREDITS.md for full credits. The README follows the shared layout and credits the libraries and upstream code the app uses.\n\nVersion 0.4.29 No more console windows: every tool the app runs in the background, ffmpeg included, now starts hidden. Before, a terminal window could open at startup and every time you paused on a channel, taking the focus away, which made arrowing and Alt+Tab back into the app feel frozen. Search now waits for you: typing in Search channels no longer refilters the list on every key; press Enter to search and move to the channel list, or leave the field with Tab, Shift+Tab or a click. Clear the field and leave it to see every channel again. And moving through the channel list does less work, so your screen reader has fewer updates to process.\n\nVersion 0.4.28 The recording tools from the Python client’s latest update are here. Recordings > Recording Library lists your finished recordings from up to 20 folders: search, filter by status, sort, play or resume, rename titles, move recordings to the recording trash and restore them, with active recordings always left out. The built-in player gains Previous Episode and Next Episode (Ctrl+PageUp and Ctrl+PageDown) and Playback > Subtitle Timing (Ctrl+Shift+T), which shifts subtitle display and speech by up to ten minutes either way for the current media. Scheduled Recordings gains Edit Times and Recording Conflicts: overlaps are checked against your per-account recording connection limits, shown with their real windows including padding, and a new recording that would exceed a known limit asks first. Continue Watching gains a Type choice: recordings keep their own saved positions, separate from Video on Demand, and removing or clearing affects only the type you are looking at. An Xtream account whose server rejects the saved credentials now says so plainly instead of looking like an empty catalogue. And copied text now survives closing the app: copies are flushed to the clipboard before the app exits, so a stream URL you copied is still there to paste afterwards.\n\nVersion 0.4.26 The About box links and the user guide's bug-report address now point to the project's Forgejo home, as the Python client's do; the old GitHub addresses no longer open. All three packages (Windows, Linux and macOS) are now built and published by the Forgejo release workflow.\n\nVersion 0.4.25 Updates now come from the project's Forgejo home instead of GitHub: Check for Updates, and the optional launch check in Options, ask the Forgejo release page for the newest version, and releases are published there from now on. The previous version still checked GitHub, so this one must be installed by hand; afterwards updates resume automatically from Forgejo. This release carries the Windows package.\n\nVersion 0.4.24 Category names are spoken again in the Categories tree. NVDA announced only “Categories, tree view” for every item and never the category itself, because naming the tree the way the newer interface library prefers had replaced the tree’s own accessibility with a stub that knows no items. The tree now takes its name the way the Python client does, so All Channels, Favorites and every playlist category are read aloud with their position and level as you move through them. The tree also gains the expand buttons and root lines the Python tree shows.\n\nVersion 0.4.23 Translations now run on patois, the gettext library that translates Paperback: the catalogues for all 13 languages are compiled into the program itself instead of travelling as a folder of files beside it, and the standard dialogs’ own strings now follow the app’s language too. Same translations, same language menu, same best-fit choice for your system language — nothing else changes.\n\nVersion 0.4.22 Release notes are now written for people, in the changelog in the project repository, and the GitHub release page shows them. Every past release’s notes have been filled in the same way, back to the first one. The release process now refuses to publish a version whose changelog section is missing, so an empty release page cannot ship again.\n\nVersion 0.4.21 Escape now closes windows, as it always did in the Python app: every list window (What’s on Now, Continue Watching, Recently Watched, Reminders, Account Info, Downloads, the programme guide and more), the Playlist and EPG managers, the account form, Scheduled Recordings, Recording Conflicts, the Reminder, VOD, Cast, Audio Preferences, Shutdown Countdown and User Guide windows all hide on Escape, and the hand-built dialogs (sliders, Recording Problem Times, About, Custom Player, Resume) cancel on Escape. Before, Escape did nothing in any of them.\n\nVersion 0.4.20 stops the Windows console window from opening alongside the app: the program is now a proper Windows GUI application, like the Python client. Nothing else changes from 0.4.19.\n\nVersion 0.4.19 removes the Windows debugging-check dialogs for good. They were never app errors: the interface library was being built with its developer consistency checks switched on, so an internal check that a shipped build is supposed to skip could stop the app with a dialog (the menu check and the tree check in earlier versions were the same thing). The library is now built the way release builds are meant to be, with those checks compiled out, matching the Python client. Also fixed: switching the player into or out of fullscreen now settles its layout and focus just after the switch, as the Python client defers them.\n\nVersion 0.4.18 completes the second parity pass against the Python client. Chromecast casting works now: devices are found on your network, the channel plays through the cast proxy, the app asks before disconnecting, saved positions and local buffering are refused while casting, and a casting session counts against one-connection providers. Translations ship with the app: the Python client's catalogues and help guides in 14 languages are bundled, so a non-English system language now actually translates the interface and the guides. A new Account Info window finds your provider accounts, including accounts detected from playlist and channel addresses, and shows each account's status and limits, with Copy Details. Guide imports match Python: gzipped guides resume after an interruption, imports lock across app copies, an old guide database offers Python's repair prompt, and the import's start and finish are announced. Dialogs carry Python's explanations as readable text, the About box gains the community links, What Is Playing and Go to Channel answer the way Python's do, the category tree branches per playlist with an Other playlists branch and channel counts, Favorites messages match Python's, the player status line shows buffer, bitrate and volume in Python's format, audio track changes are spoken, and the mouse wheel over the player changes the volume. Recording formats now follow the selected channel's stream type, failed catch-up downloads retry and explain themselves, and message boxes that arrive while another is open now queue instead of stacking. The guide import lock also clears promptly on Windows and macOS when the copy of the app that held it has closed.\n\nVersion 0.4.14 keeps the window responsive while the saved guide loads, and brings more of the Python client's behaviour across. Channel details, series scans, guide search and What's on Now now read the saved guide on a background thread instead of freezing the window, and results that arrive after you have moved on are dropped instead of replacing what you are looking at. Guide matching now uses the Python client's scored matcher, so channels find their correct guide listings more reliably. Recordings gain the Python client's per-recording logs, outcome reports and Recording Problem Times view, and a failed download now explains the provider error in plain words instead of leaving a raw code.\n\nVersion 0.4.13 makes the built-in player's timers actually run, and stops decoding video when the player window is hidden. Reconnect, resume, subtitle speech and the sleep timer now work in the real app; they were silently dead in every earlier build. Hidden playback uses far less processing power (about 1.5 percent of one core instead of about 12), and pressing Enter while the player engine is still starting no longer freezes the window; playback begins when the engine is ready. Also fixed: two libVLC data layouts that could corrupt memory, and the release packages now bundle the newest VLC 3 release.\\n\\nVersion 0.4.12 adds VOD search and item details, and stops the window freezing during playback. In the VOD window, the new Search VOD field searches movies and series across every group: type a title and press Enter; each result row names its group and where it comes from, the status line says how many items matched, and clearing the search brings back the group you were browsing. The new Item details view shows the selected item's title, type, group, source, its guide description when one is available, and its stream address. Opening a series from the results and going back returns you to the same results with that series still selected. Also fixed: the guide information on channel rows now refreshes on a background thread instead of on the window itself, so alt-tabbing back into the app during playback answers right away instead of taking five to ten seconds, and a refreshed guide merges in much faster.\\n\\nVersion 0.4.11 makes startup and channel changes feel instant with a large guide. The channel rows used to freeze for several seconds after each playlist load, because refreshing the guide information on each row scanned the whole saved guide; it now looks at just the hours around the current time, the same way the Python client does. On a guide with about 800,000 programmes that step drops from about five seconds to a fraction of a second, so new channels are ready to use as soon as they appear.\n\nVersion 0.4.10 speeds up the programme guide and fixes a recording check. The guide now loads and refreshes as fast as the Python client or faster: on a large test guide, a first load dropped from about thirteen minutes to about two and a half, a refresh from about three minutes to about one, and opening the app with a guide already saved is instant instead of taking most of a minute. Recordings work again on non-English Windows systems: the free-space check before recording no longer depends on localized command output (thanks to Farhan Khan for that fix). And the player no longer logs a warning about a plugin-path option that current libVLC removed; it uses the mechanism libVLC supports now.\n\nVersion 0.4.9 refreshes everything under the hood: the cryptography, the guide parser, the database and the platform libraries are all at their newest released versions. Nothing changes on screen, and settings backups stay fully compatible; backups written by earlier versions still restore.\n\nVersion 0.4.8\n\nCasting works with header-protected streams again. The built-in cast proxy now answers the HEAD requests casting devices send before playing, follows redirects so playlists resolve against the address they actually live at, and passes range and duration headers through, so casting devices can probe a stream properly. Streams that need a specific player identity now get the default one automatically. Thanks to Farhan Khan for the fix. The PR validation gate also checks whitespace properly again.\n\nVersion 0.4.7\n\nFaster with big playlists and guides, and the last parity gaps closed. Large playlists now keep a background index, so switching playlists or categories and searching stay quick even with hundreds of thousands of channels, and the guide shown on each row refreshes almost instantly instead of re-checking every channel against the guide every minute. Scheduled Recordings has the right-click menu (Refresh, Cancel, Delete) like the Python client. The preferred audio track check now waits as long as the Python client does, so a slow stream is less likely to lose your saved track. Closing the app no longer waits on the player engine. The log file lives where the Python client puts it. And pressing F1 while a menu is open now opens the help for the menu item you are on.\n\nVersion 0.4.6\n\nFix: single-instance handover now works on Windows (the lock file is opened with the access Windows requires). Plus the Python parity catch-up. Guide sources saved by the Python client now load, the saved guide is there again after a restart, and search finds programmes as well as channels. Provider playlists keep their own channels separate, replace cleanly on refresh, and a failed refresh keeps the channels you had. Resume positions now read the Python client's bookmarks, so Continue Watching carries across. Recordings get unique file names, retries, destination space checks, and honest empty-recording reports; reminders and series recording match the Python dialogs. The app is single-instance (a second launch hands over to the running one), keeps a real log file under Help, checks for updates hourly, and F1 opens the help topic for the window you are in.\n\nVersion 0.4.4\n\nLess talk, working keys. Controls no longer read out instructional sentences when you land on them — Categories, Search, and Channels announce their names, like the Python app, and the channel list no longer repeats the playlist status message every time you tab to it. Ctrl+Up and Ctrl+Down now only change the volume; they no longer move the channel or category selection at the same time. And the search field selects your whole query when you enter it, so typing replaces it, with Ctrl+A selecting all.\n\nVersion 0.4.3\n\nRecording conflicts and safer imports. When a scheduled recording would take a provider connection your watching is using, the recording waits with its reason shown in Scheduled Recordings instead of cutting in; you choose there: keep watching and let it wait, stop playback and record, or cancel the recording. Waiting recordings start fairly, earliest first, when a connection frees. And importing settings now first saves a verified encrypted recovery copy of your current settings where you choose, under its own password, and refuses to run while recordings or downloads are active. The basic player (when libVLC is unavailable) also reports its state honestly now, and its menus no longer offer full-player-only controls.\n\nVersion 0.4.2\n\nReliability and subtitle speech. Playback now confirms before it counts as playing, and a failing stream retries inside one 30-second budget with a clear Stream lost message instead of spinning forever. Recordings that start late say so honestly, and cancelling a scheduled recording now stops its capture. Settings backups interchange with the Python client, verified both ways. Subtitles can now speak through an application voice on Windows (SAPI), not only through your screen reader: pick the backend, output device, volume, and speed under Options, Subtitle Speech, and if the chosen output device disappears, speech pauses until it returns or falls back to the system default, per the device policy.\n\nVersion 0.4.1\n\nLess talk. Channel rows now carry the guide the way the Python app does — channel name first, then the current and next programmes after it — and moving through the list no longer speaks the guide out loud on every step; the description panel still fills in silently.\n\nVersion 0.4.0\n\nSigned updates. Check for Updates now uses the ship-shape updater, the same signed updater as BlindRadio: update packages are cryptographically signed and verified before anything installs, then install and relaunch on their own (Windows and Linux; macOS opens the verified disk image for a manual install). Releases before this one can still update forward onto it.\n\nVersion 0.3.4\n\nFix: large playlists load promptly at startup. The playlist now loads first and the programme guide follows once it settles, instead of the two downloads racing; the guide database write no longer freezes the window; and the channel list says Loading playlist while a load is in flight instead of claiming no playlist is loaded.\n\nVersion 0.3.3\n\nFix: streams play again. The packages now bundle libVLC (the built-in player engine) beside the app on Windows, Linux, and macOS, so playback works with no separate VLC install. If libVLC still cannot load, pressing play now says so instead of failing silently.\n\nVersion 0.3.2\n\nFix: large playlists and guides now load. The HTTP library silently capped downloads at 10 MB, so a big provider playlist (for example a 28 MB, 115,000-channel list) failed to add and its EPG could never load. Playlist, EPG, Xtream, and Stalker fetches now take the full body.\n\nVersion 0.3.1\n\nFix: the Windows build no longer shows a wxWidgets debug dialog (\"Can't expand/collapse hidden root node!\") at startup or when the category list rebuilds. Nothing else changes from 0.3.0.\n\nVersion 0.3.0\n\nMain window: the layout now matches the Python client exactly (Playlist view and Categories on the left; Search, Channels, description and Stream URL on the right), and the menu-less shortcuts from the Python client work here: Ctrl+Up/Down volume, Ctrl+Shift+R record, Ctrl+D favorite and the rest of the documented set.\n\nPlayer: a Playback menu in Python's order, a Sleep Timer with an optional volume fade-out, and an Audio Output Device dialog that lists the real libVLC devices (System default first) and applies the saved choice at playback start. Announcement levels now gate player speech exactly as Python's do (None, Errors only, Important events, Detailed status).\n\nLocal Live Buffer: live TV in the built-in player can be buffered locally (off by default; set it up from the player's Playback menu), which enables pausing live TV, Rewind Live TV and Return to Live. A recording of a buffered channel reads the buffer instead of opening a second provider connection.\n\nDialogs: What's on Now has its filter box with a program count; Continue Watching gains Check Availability, which re-resolves each saved position against the current playlists and reports Available or Unavailable per row. Settings backup and restore now use Python's password-protected encrypted format, so backups interchange with the Python client both ways.\n\nMenus and shell: the Media Player menu lists all 32 players the Python client offers, with its exact per-platform program lookup. The tray icon builds Python's popup fresh on every right-click (Restore, Player Controls, Stop Recording(s) while recording, Exit) and left-click restores the window. The Recordings menu's minimum-free-space reserve and schedule padding use Python's values.";
+const WHATS_NEW_TEXT: &str = "Version 0.4.55 Recording, casting, playlist and VOD fixes from the Python client's latest update. A recording result that arrives after the stop deadline now replaces the temporary stop-timed-out failure instead of being lost, and a scheduler-side failure to start can no longer overwrite a recording you already cancelled. Starting a new cast protects it from the previous one: a late answer from an earlier cast can neither stop nor replace the cast you started last. Catch-up archive offsets now shift the whole window or not at all, so a broken offset value can no longer produce a wrong archive address. Stalker favourites and history tell same-name channels from one portal apart by their portal identity, and favourites saved by older versions still match safely. A playlist category literally named All Channels or Favorites no longer collides with the built-in categories. VOD series and movies from different playlists stay apart even when they share a name or an address, repeated VOD names are told apart in the list, provider guides are tracked per account so one account's failed refresh leaves the others' guides in place, and Find in a Turkish user guide now lands on the right text.\n\nVersion 0.4.54 fixes the release build: two functions that grew with the latest recording fixes crossed the project’s code-quality line limit, so the 0.4.53 release failed its checks and was never published. Nothing else changes from 0.4.53.\n\nVersion 0.4.53 Recording, shutdown and reminder fixes from the Python client’s latest update. Shutting down after recordings is now armed only for the current run and only when the setting actually saves: a setting left on by an earlier run no longer powers the machine off after the next recording, and when the setting cannot be saved the app says so instead of pretending. A catch-up download that ends early is judged against the programme’s real length, and when it retries, the part already downloaded is kept as its own file instead of being thrown away. A title you save for a recording in the Recording Library now survives the recording’s own late metadata, and renaming or trashing works from the newest library entry. A reminder answer now applies only to the reminder that was shown, so editing a reminder while its alert is open cannot acknowledge or re-arm the wrong one. Saved searches scoped to one exact stream now find and open that stream, and a failed download’s explanation now starts with the recording log’s first error.\n\nVersion 0.4.52 fixes the Windows build: the recording-library restore check used metadata accessors that are still unstable on Windows, so Windows now identifies a file by size and modification time.\n\nVersion 0.4.51 Recording, subtitle, guide and account fixes from the Python client’s latest updates. Shutting down after recordings now waits for recordings that are still finishing and for catch-up downloads being prepared, and re-checks before asking the system to shut down, so a recording that starts during the countdown no longer loses to the shutdown. A catch-up download that finishes without a usable file now says so plainly instead of failing silently. Seeks now verify against the media clock with a tolerance that fits the distance moved. Hungarian subtitles in Windows-1250 files now decode with the right accented letters when the app language is Hungarian. A settings backup in another language now stages by its real size, so a backup the Python client accepts is no longer refused here. An Xtream account whose server reports no expiry date now says so instead of claiming it never expires. Catch-up windows now handle unusable day counts, weekly recordings survive the autumn clock change, restoring a recording from the trash now checks the file at every step and keeps the library index intact when another file is already there, and recording titles that look like web addresses are kept as titles. Settings backups also accept older numeric recording ids and restore the rest of the schedule when one recording’s next occurrence cannot be computed.\n\nVersion 0.4.50 Linux screen readers now announce the Categories tree rows and expansion state. Use Left and Right to collapse or expand groups, and type a letter to jump to a category.\n\nVersion 0.4.49 The Linux package now runs on Debian 13, Fedora 45 and newer distributions. It used to need a newer system library than Debian 13 has and image libraries under names only Ubuntu uses, so it would not start there. Its built-in player now carries the video and audio decoders it needs, so playback no longer depends on which ffmpeg version your distribution ships.\n\nVersion 0.4.48 Guide import hardening from the Python client: only programmes and channels that sit directly under the guide’s root element are imported now. Extra metadata blocks that reuse those element names can no longer rename a channel, replace a programme, or make a source with no real channel list count as loaded.\n\nVersion 0.4.47 Hungarian polish from the Python client: the two partial guide import messages take Tibor’s revised Hungarian wording, and the Hungarian guide gains his paragraph explaining what a partial import reports and that a source that fails to load keeps its previously stored data.\n\nVersion 0.4.46 Data preservation fixes from the Python client: a finished download no longer overwrites a file another program created at its destination while it was downloading — the download is kept and reported at its temporary path instead; a settings file containing an out-of-range number now recovers just that setting instead of being set aside as corrupt; saved playlist and guide source lists are cleaned to their valid entries whenever settings load or save; and an encrypted settings backup is now size-checked after encryption, so a backup the app accepts can always be restored.\n\nVersion 0.4.45 The user guide now covers the recording and guide features that were missing from it: Skip This Occurrence, Repeat on Weekdays, Padding for This Recording and Find Another Airing in Scheduled Recordings, Assign Programme Guide, exporting and importing favourite lists, Recording Conflicts, Recording Problem Times, and Help > Report an issue. The casting section no longer says Chromecast is unsupported: Chromecast casting has worked since 0.4.18, and the guide now says so in all 14 languages.\n\nVersion 0.4.44 Guide, recording and playback fixes from the Python client: automatic guide imports now arrive on schedule even while the window sits in the tray, a guide download that resumes after an interruption is verified end to end so two different copies can never be spliced together, deleting a saved position in Continue Watching while it plays no longer lets the position come back, a stopped channel keeps counting against its provider’s connection limit until playback has fully stopped, and right-clicking a row in Scheduled Recordings now selects the row the menu acts on.\n\nVersion 0.4.43 Recording, playback and schedule fixes from the Python client: a recording schedule that cannot be saved now warns you once and keeps retrying, guide imports only count as fresh when every source loaded and say so when one is partial, Go to Channel Number asks which channel when a number appears more than once, and the Recording Library shows each folder as soon as it is scanned instead of waiting for the slowest one.\n\nVersion 0.4.42 The Hungarian translation of the newest recording features is polished, matching the Python client’s wording.\n\nVersion 0.4.41 Scheduled Recordings gains a filter: Ctrl+F searches by title or channel, and the view selector shows the next seven days, failed and partial recordings, or paused rules. Recording Notifications chooses a dialog, an announcement, or history only for successful starts and finishes, and a recording that misses part of its scheduled time now says so. The playback queue keeps an item until playback really starts, and the queue editor can save, load and delete named queues. The player gains Save Subtitle Transcript, Save Selected Subtitles in the subtitle search, and Save Recording Excerpt, which writes a bookmarked range of a local recording to a new MKV in the background.\n\nVersion 0.4.40 The Hungarian translation is polished throughout, and the user guide now covers the newest recording features in every language: pausing a recording rule, reviewing guide time changes for reminders, recording playback speed and subtitle text search.\n\nVersion 0.4.39 Recording rules can pause from Scheduled Recordings, reminders can follow programme moves in the guide, and exiting now lets recordings in progress finish after naming them and asking first. Stalker channels connect in the background with a Playback Error box when the portal fails, the Recording Library scans each folder on its own worker and always plays finished recordings inside the app at the saved position, and the player gains Recording Playback Speed and Find Text in Recording Subtitles for local recordings.\n\nVersion 0.4.33 When a stream cannot be recovered, the Stream Lost message now appears once. Before, closing it could open another one, over and over.\n\nVersion 0.4.32The built-in player can now boost volume up to 200 percent for quiet streams: the slider, volume keys and mouse wheel all run to 200, matching the Python client.\n\nVersion 0.4.31 Help > About now has a separate link for each of GitHub, Forgejo, the projects site, Telegram and the full credits: Tab reaches each one and Enter or Space opens it.\n\nVersion 0.4.30 Help > About now lists the author, the GitHub and Forgejo pages, the projects site and the Telegram channel, and points to CREDITS.md for full credits. The README follows the shared layout and credits the libraries and upstream code the app uses.\n\nVersion 0.4.29 No more console windows: every tool the app runs in the background, ffmpeg included, now starts hidden. Before, a terminal window could open at startup and every time you paused on a channel, taking the focus away, which made arrowing and Alt+Tab back into the app feel frozen. Search now waits for you: typing in Search channels no longer refilters the list on every key; press Enter to search and move to the channel list, or leave the field with Tab, Shift+Tab or a click. Clear the field and leave it to see every channel again. And moving through the channel list does less work, so your screen reader has fewer updates to process.\n\nVersion 0.4.28 The recording tools from the Python client’s latest update are here. Recordings > Recording Library lists your finished recordings from up to 20 folders: search, filter by status, sort, play or resume, rename titles, move recordings to the recording trash and restore them, with active recordings always left out. The built-in player gains Previous Episode and Next Episode (Ctrl+PageUp and Ctrl+PageDown) and Playback > Subtitle Timing (Ctrl+Shift+T), which shifts subtitle display and speech by up to ten minutes either way for the current media. Scheduled Recordings gains Edit Times and Recording Conflicts: overlaps are checked against your per-account recording connection limits, shown with their real windows including padding, and a new recording that would exceed a known limit asks first. Continue Watching gains a Type choice: recordings keep their own saved positions, separate from Video on Demand, and removing or clearing affects only the type you are looking at. An Xtream account whose server rejects the saved credentials now says so plainly instead of looking like an empty catalogue. And copied text now survives closing the app: copies are flushed to the clipboard before the app exits, so a stream URL you copied is still there to paste afterwards.\n\nVersion 0.4.26 The About box links and the user guide's bug-report address now point to the project's Forgejo home, as the Python client's do; the old GitHub addresses no longer open. All three packages (Windows, Linux and macOS) are now built and published by the Forgejo release workflow.\n\nVersion 0.4.25 Updates now come from the project's Forgejo home instead of GitHub: Check for Updates, and the optional launch check in Options, ask the Forgejo release page for the newest version, and releases are published there from now on. The previous version still checked GitHub, so this one must be installed by hand; afterwards updates resume automatically from Forgejo. This release carries the Windows package.\n\nVersion 0.4.24 Category names are spoken again in the Categories tree. NVDA announced only “Categories, tree view” for every item and never the category itself, because naming the tree the way the newer interface library prefers had replaced the tree’s own accessibility with a stub that knows no items. The tree now takes its name the way the Python client does, so All Channels, Favorites and every playlist category are read aloud with their position and level as you move through them. The tree also gains the expand buttons and root lines the Python tree shows.\n\nVersion 0.4.23 Translations now run on patois, the gettext library that translates Paperback: the catalogues for all 13 languages are compiled into the program itself instead of travelling as a folder of files beside it, and the standard dialogs’ own strings now follow the app’s language too. Same translations, same language menu, same best-fit choice for your system language — nothing else changes.\n\nVersion 0.4.22 Release notes are now written for people, in the changelog in the project repository, and the GitHub release page shows them. Every past release’s notes have been filled in the same way, back to the first one. The release process now refuses to publish a version whose changelog section is missing, so an empty release page cannot ship again.\n\nVersion 0.4.21 Escape now closes windows, as it always did in the Python app: every list window (What’s on Now, Continue Watching, Recently Watched, Reminders, Account Info, Downloads, the programme guide and more), the Playlist and EPG managers, the account form, Scheduled Recordings, Recording Conflicts, the Reminder, VOD, Cast, Audio Preferences, Shutdown Countdown and User Guide windows all hide on Escape, and the hand-built dialogs (sliders, Recording Problem Times, About, Custom Player, Resume) cancel on Escape. Before, Escape did nothing in any of them.\n\nVersion 0.4.20 stops the Windows console window from opening alongside the app: the program is now a proper Windows GUI application, like the Python client. Nothing else changes from 0.4.19.\n\nVersion 0.4.19 removes the Windows debugging-check dialogs for good. They were never app errors: the interface library was being built with its developer consistency checks switched on, so an internal check that a shipped build is supposed to skip could stop the app with a dialog (the menu check and the tree check in earlier versions were the same thing). The library is now built the way release builds are meant to be, with those checks compiled out, matching the Python client. Also fixed: switching the player into or out of fullscreen now settles its layout and focus just after the switch, as the Python client defers them.\n\nVersion 0.4.18 completes the second parity pass against the Python client. Chromecast casting works now: devices are found on your network, the channel plays through the cast proxy, the app asks before disconnecting, saved positions and local buffering are refused while casting, and a casting session counts against one-connection providers. Translations ship with the app: the Python client's catalogues and help guides in 14 languages are bundled, so a non-English system language now actually translates the interface and the guides. A new Account Info window finds your provider accounts, including accounts detected from playlist and channel addresses, and shows each account's status and limits, with Copy Details. Guide imports match Python: gzipped guides resume after an interruption, imports lock across app copies, an old guide database offers Python's repair prompt, and the import's start and finish are announced. Dialogs carry Python's explanations as readable text, the About box gains the community links, What Is Playing and Go to Channel answer the way Python's do, the category tree branches per playlist with an Other playlists branch and channel counts, Favorites messages match Python's, the player status line shows buffer, bitrate and volume in Python's format, audio track changes are spoken, and the mouse wheel over the player changes the volume. Recording formats now follow the selected channel's stream type, failed catch-up downloads retry and explain themselves, and message boxes that arrive while another is open now queue instead of stacking. The guide import lock also clears promptly on Windows and macOS when the copy of the app that held it has closed.\n\nVersion 0.4.14 keeps the window responsive while the saved guide loads, and brings more of the Python client's behaviour across. Channel details, series scans, guide search and What's on Now now read the saved guide on a background thread instead of freezing the window, and results that arrive after you have moved on are dropped instead of replacing what you are looking at. Guide matching now uses the Python client's scored matcher, so channels find their correct guide listings more reliably. Recordings gain the Python client's per-recording logs, outcome reports and Recording Problem Times view, and a failed download now explains the provider error in plain words instead of leaving a raw code.\n\nVersion 0.4.13 makes the built-in player's timers actually run, and stops decoding video when the player window is hidden. Reconnect, resume, subtitle speech and the sleep timer now work in the real app; they were silently dead in every earlier build. Hidden playback uses far less processing power (about 1.5 percent of one core instead of about 12), and pressing Enter while the player engine is still starting no longer freezes the window; playback begins when the engine is ready. Also fixed: two libVLC data layouts that could corrupt memory, and the release packages now bundle the newest VLC 3 release.\\n\\nVersion 0.4.12 adds VOD search and item details, and stops the window freezing during playback. In the VOD window, the new Search VOD field searches movies and series across every group: type a title and press Enter; each result row names its group and where it comes from, the status line says how many items matched, and clearing the search brings back the group you were browsing. The new Item details view shows the selected item's title, type, group, source, its guide description when one is available, and its stream address. Opening a series from the results and going back returns you to the same results with that series still selected. Also fixed: the guide information on channel rows now refreshes on a background thread instead of on the window itself, so alt-tabbing back into the app during playback answers right away instead of taking five to ten seconds, and a refreshed guide merges in much faster.\\n\\nVersion 0.4.11 makes startup and channel changes feel instant with a large guide. The channel rows used to freeze for several seconds after each playlist load, because refreshing the guide information on each row scanned the whole saved guide; it now looks at just the hours around the current time, the same way the Python client does. On a guide with about 800,000 programmes that step drops from about five seconds to a fraction of a second, so new channels are ready to use as soon as they appear.\n\nVersion 0.4.10 speeds up the programme guide and fixes a recording check. The guide now loads and refreshes as fast as the Python client or faster: on a large test guide, a first load dropped from about thirteen minutes to about two and a half, a refresh from about three minutes to about one, and opening the app with a guide already saved is instant instead of taking most of a minute. Recordings work again on non-English Windows systems: the free-space check before recording no longer depends on localized command output (thanks to Farhan Khan for that fix). And the player no longer logs a warning about a plugin-path option that current libVLC removed; it uses the mechanism libVLC supports now.\n\nVersion 0.4.9 refreshes everything under the hood: the cryptography, the guide parser, the database and the platform libraries are all at their newest released versions. Nothing changes on screen, and settings backups stay fully compatible; backups written by earlier versions still restore.\n\nVersion 0.4.8\n\nCasting works with header-protected streams again. The built-in cast proxy now answers the HEAD requests casting devices send before playing, follows redirects so playlists resolve against the address they actually live at, and passes range and duration headers through, so casting devices can probe a stream properly. Streams that need a specific player identity now get the default one automatically. Thanks to Farhan Khan for the fix. The PR validation gate also checks whitespace properly again.\n\nVersion 0.4.7\n\nFaster with big playlists and guides, and the last parity gaps closed. Large playlists now keep a background index, so switching playlists or categories and searching stay quick even with hundreds of thousands of channels, and the guide shown on each row refreshes almost instantly instead of re-checking every channel against the guide every minute. Scheduled Recordings has the right-click menu (Refresh, Cancel, Delete) like the Python client. The preferred audio track check now waits as long as the Python client does, so a slow stream is less likely to lose your saved track. Closing the app no longer waits on the player engine. The log file lives where the Python client puts it. And pressing F1 while a menu is open now opens the help for the menu item you are on.\n\nVersion 0.4.6\n\nFix: single-instance handover now works on Windows (the lock file is opened with the access Windows requires). Plus the Python parity catch-up. Guide sources saved by the Python client now load, the saved guide is there again after a restart, and search finds programmes as well as channels. Provider playlists keep their own channels separate, replace cleanly on refresh, and a failed refresh keeps the channels you had. Resume positions now read the Python client's bookmarks, so Continue Watching carries across. Recordings get unique file names, retries, destination space checks, and honest empty-recording reports; reminders and series recording match the Python dialogs. The app is single-instance (a second launch hands over to the running one), keeps a real log file under Help, checks for updates hourly, and F1 opens the help topic for the window you are in.\n\nVersion 0.4.4\n\nLess talk, working keys. Controls no longer read out instructional sentences when you land on them — Categories, Search, and Channels announce their names, like the Python app, and the channel list no longer repeats the playlist status message every time you tab to it. Ctrl+Up and Ctrl+Down now only change the volume; they no longer move the channel or category selection at the same time. And the search field selects your whole query when you enter it, so typing replaces it, with Ctrl+A selecting all.\n\nVersion 0.4.3\n\nRecording conflicts and safer imports. When a scheduled recording would take a provider connection your watching is using, the recording waits with its reason shown in Scheduled Recordings instead of cutting in; you choose there: keep watching and let it wait, stop playback and record, or cancel the recording. Waiting recordings start fairly, earliest first, when a connection frees. And importing settings now first saves a verified encrypted recovery copy of your current settings where you choose, under its own password, and refuses to run while recordings or downloads are active. The basic player (when libVLC is unavailable) also reports its state honestly now, and its menus no longer offer full-player-only controls.\n\nVersion 0.4.2\n\nReliability and subtitle speech. Playback now confirms before it counts as playing, and a failing stream retries inside one 30-second budget with a clear Stream lost message instead of spinning forever. Recordings that start late say so honestly, and cancelling a scheduled recording now stops its capture. Settings backups interchange with the Python client, verified both ways. Subtitles can now speak through an application voice on Windows (SAPI), not only through your screen reader: pick the backend, output device, volume, and speed under Options, Subtitle Speech, and if the chosen output device disappears, speech pauses until it returns or falls back to the system default, per the device policy.\n\nVersion 0.4.1\n\nLess talk. Channel rows now carry the guide the way the Python app does — channel name first, then the current and next programmes after it — and moving through the list no longer speaks the guide out loud on every step; the description panel still fills in silently.\n\nVersion 0.4.0\n\nSigned updates. Check for Updates now uses the ship-shape updater, the same signed updater as BlindRadio: update packages are cryptographically signed and verified before anything installs, then install and relaunch on their own (Windows and Linux; macOS opens the verified disk image for a manual install). Releases before this one can still update forward onto it.\n\nVersion 0.3.4\n\nFix: large playlists load promptly at startup. The playlist now loads first and the programme guide follows once it settles, instead of the two downloads racing; the guide database write no longer freezes the window; and the channel list says Loading playlist while a load is in flight instead of claiming no playlist is loaded.\n\nVersion 0.3.3\n\nFix: streams play again. The packages now bundle libVLC (the built-in player engine) beside the app on Windows, Linux, and macOS, so playback works with no separate VLC install. If libVLC still cannot load, pressing play now says so instead of failing silently.\n\nVersion 0.3.2\n\nFix: large playlists and guides now load. The HTTP library silently capped downloads at 10 MB, so a big provider playlist (for example a 28 MB, 115,000-channel list) failed to add and its EPG could never load. Playlist, EPG, Xtream, and Stalker fetches now take the full body.\n\nVersion 0.3.1\n\nFix: the Windows build no longer shows a wxWidgets debug dialog (\"Can't expand/collapse hidden root node!\") at startup or when the category list rebuilds. Nothing else changes from 0.3.0.\n\nVersion 0.3.0\n\nMain window: the layout now matches the Python client exactly (Playlist view and Categories on the left; Search, Channels, description and Stream URL on the right), and the menu-less shortcuts from the Python client work here: Ctrl+Up/Down volume, Ctrl+Shift+R record, Ctrl+D favorite and the rest of the documented set.\n\nPlayer: a Playback menu in Python's order, a Sleep Timer with an optional volume fade-out, and an Audio Output Device dialog that lists the real libVLC devices (System default first) and applies the saved choice at playback start. Announcement levels now gate player speech exactly as Python's do (None, Errors only, Important events, Detailed status).\n\nLocal Live Buffer: live TV in the built-in player can be buffered locally (off by default; set it up from the player's Playback menu), which enables pausing live TV, Rewind Live TV and Return to Live. A recording of a buffered channel reads the buffer instead of opening a second provider connection.\n\nDialogs: What's on Now has its filter box with a program count; Continue Watching gains Check Availability, which re-resolves each saved position against the current playlists and reports Available or Unavailable per row. Settings backup and restore now use Python's password-protected encrypted format, so backups interchange with the Python client both ways.\n\nMenus and shell: the Media Player menu lists all 32 players the Python client offers, with its exact per-platform program lookup. The tray icon builds Python's popup fresh on every right-click (Restore, Player Controls, Stop Recording(s) while recording, Exit) and left-click restores the window. The Recordings menu's minimum-free-space reserve and schedule padding use Python's values.";
 
 /// Run the platform shutdown (factored out of the recordings poll
 /// for the countdown dialog).
@@ -31013,6 +31090,21 @@ fn branch_path_part(
     }
 }
 
+/// One imported group's tree path (Python PR #56): a group
+/// named like a built-in node gets its own node, labeled with
+/// a " — Playlist" suffix, in either view.
+fn group_path_parts(group: &str) -> Vec<CategoryPathPart> {
+    iptv_core::categories::group_tree_path(
+        group,
+        &tr("All Channels"),
+        &tr("Favorites"),
+        &tr("Playlist"),
+    )
+    .into_iter()
+    .map(|(key, text)| CategoryPathPart { key, text })
+    .collect()
+}
+
 /// Build the category tree's rows from the browser's current
 /// category list (N22): flat rows keep their settled labels, and
 /// the All-playlists branch leaves carry Python's counts
@@ -31036,11 +31128,8 @@ fn category_rows_display(
             },
             Category::PlaylistGroup(scope, group) => {
                 let mut path = vec![branch_path_part(scope, branch_labels)];
-                path.extend(
-                    iptv_core::categories::category_path_parts(group)
-                        .into_iter()
-                        .map(|part| category_path_part(&part)),
-                );
+                path.extend(group_path_parts(group));
+
                 CategoryRow {
                     category: category.clone(),
                     label: format!("{group} ({})", browser.category_row_count(category)),
@@ -31050,10 +31139,7 @@ fn category_rows_display(
             Category::Group(name) => CategoryRow {
                 category: category.clone(),
                 label: category_display(category, favorite_count),
-                path: iptv_core::categories::category_path_parts(name)
-                    .into_iter()
-                    .map(|part| category_path_part(&part))
-                    .collect(),
+                path: group_path_parts(name),
             },
             _ => {
                 let label = category_display(category, favorite_count);
