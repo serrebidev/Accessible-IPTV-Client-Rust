@@ -1399,12 +1399,7 @@ mod tests {
             sink_mimes: Vec::new(),
             kind: CastKind::Roku,
         };
-        let first = worker.play(
-            device.clone(),
-            "http://x/1".into(),
-            "One".into(),
-            None,
-        );
+        let first = worker.play(device.clone(), "http://x/1".into(), "One".into(), None);
         let second = worker.play(device, "http://x/2".into(), "Two".into(), None);
         assert_ne!(first, second);
         assert!(second > first);

@@ -2898,8 +2898,12 @@ fn retry_dvr_resolves(wiring: &Wiring, now: f64) {
         }
         if job.stop_ts > 0.0 && now >= job.stop_ts {
             wiring.dvr_resolve.borrow_mut().remove(&job_id);
-            wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "Could not resolve the stream link in time.",
-                now, now);
+            wiring.dvr.borrow_mut().mark_finished_scheduler_error(
+                job_id,
+                "Could not resolve the stream link in time.",
+                now,
+                now,
+            );
             continue;
         }
         let channel = channel_from_snapshot(&job.channel);
@@ -2950,16 +2954,24 @@ fn handle_dvr_resolve(
             status.set_label("The portal did not answer; the scheduled recording will retry.");
         } else {
             wiring.dvr_resolve.borrow_mut().remove(job_id);
-            wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "Could not resolve the stream link in time.",
-                now, now);
+            wiring.dvr.borrow_mut().mark_finished_scheduler_error(
+                job_id,
+                "Could not resolve the stream link in time.",
+                now,
+                now,
+            );
             status.set_label("Scheduled recording failed: the stream link could not be resolved.");
         }
         return;
     };
     wiring.dvr_resolve.borrow_mut().remove(job_id);
     if job.stop_ts > 0.0 && now >= job.stop_ts {
-        wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "The recording window closed before the stream link was ready.",
-            now, now);
+        wiring.dvr.borrow_mut().mark_finished_scheduler_error(
+            job_id,
+            "The recording window closed before the stream link was ready.",
+            now,
+            now,
+        );
         return;
     }
     let mut channel = channel_from_snapshot(&job.channel);
@@ -3005,9 +3017,7 @@ fn poll_providers(wiring: &Wiring, controls: Controls, frame: Frame) {
                 let guides_changed = {
                     let mut by_source = wiring.provider_epg_by_source.borrow_mut();
                     let before = by_source.clone();
-                    by_source.retain(|key, _| {
-                        epg_guides.iter().any(|(loaded, _)| loaded == key)
-                    });
+                    by_source.retain(|key, _| epg_guides.iter().any(|(loaded, _)| loaded == key));
                     for (key, outcome) in &epg_guides {
                         if let Some(urls) = outcome {
                             by_source.insert(key.clone(), urls.clone());
@@ -5721,8 +5731,12 @@ fn start_dvr_job(wiring: &Wiring, status: Status, job_id: &str, now: f64) {
                 ));
             }
             _ => {
-                wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "This channel has no stream link to record.",
-                    now, now);
+                wiring.dvr.borrow_mut().mark_finished_scheduler_error(
+                    job_id,
+                    "This channel has no stream link to record.",
+                    now,
+                    now,
+                );
             }
         }
         return;
@@ -5756,8 +5770,12 @@ fn record_dvr_channel(
         true,
         cast_url.as_deref(),
     ) {
-        wiring.dvr.borrow_mut().mark_finished_scheduler_error(&job.id, iptv_core::catchup_direct::ONE_STREAM_REFUSAL,
-            now, now);
+        wiring.dvr.borrow_mut().mark_finished_scheduler_error(
+            &job.id,
+            iptv_core::catchup_direct::ONE_STREAM_REFUSAL,
+            now,
+            now,
+        );
         return;
     }
     // N16: the scheduled session preempts classification
@@ -6010,8 +6028,12 @@ fn run_dvr_actions(wiring: &Wiring, status: Status, now: f64, actions: Vec<DvrAc
                 data,
             } => {
                 if provider_id.is_empty() {
-                    wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "Scheduled recording has no provider account.",
-                        now, now);
+                    wiring.dvr.borrow_mut().mark_finished_scheduler_error(
+                        job_id,
+                        "Scheduled recording has no provider account.",
+                        now,
+                        now,
+                    );
                     continue;
                 }
                 if wiring.dvr_resolve.borrow().contains_key(&job_id) {
@@ -31113,7 +31135,7 @@ fn category_rows_display(
             Category::PlaylistGroup(scope, group) => {
                 let mut path = vec![branch_path_part(scope, branch_labels)];
                 path.extend(group_path_parts(group));
-            
+
                 CategoryRow {
                     category: category.clone(),
                     label: format!("{group} ({})", browser.category_row_count(category)),

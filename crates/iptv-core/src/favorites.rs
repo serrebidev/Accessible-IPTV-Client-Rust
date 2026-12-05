@@ -323,11 +323,10 @@ pub fn label_passes(
         *counts.entry(name.to_lowercase()).or_default() += 1;
     }
     let mut source_numbers: HashMap<Option<String>, usize> = HashMap::new();
-    let number_for =
-        |numbers: &mut HashMap<Option<String>, usize>, source: Option<String>| {
-            let next = numbers.len() + 1;
-            *numbers.entry(source).or_insert(next)
-        };
+    let number_for = |numbers: &mut HashMap<Option<String>, usize>, source: Option<String>| {
+        let next = numbers.len() + 1;
+        *numbers.entry(source).or_insert(next)
+    };
     for (index, source) in sources.iter().enumerate() {
         if counts[&names[index].to_lowercase()] > 1 {
             let number = number_for(&mut source_numbers, source.clone());
@@ -606,7 +605,13 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(
-            history_labels(&[a, b], &same, "Source {number}", "IPTV Stream", "Variant {number}"),
+            history_labels(
+                &[a, b],
+                &same,
+                "Source {number}",
+                "IPTV Stream",
+                "Variant {number}"
+            ),
             vec!["Concert — Home (Source 1)", "Concert — Home (Source 2)"]
         );
     }
@@ -620,7 +625,13 @@ mod tests {
         let b = station("a", "Concert");
         let aliases = std::collections::BTreeMap::new();
         assert_eq!(
-            history_labels(&[a, b], &aliases, "Source {number}", "IPTV Stream", "Variant {number}"),
+            history_labels(
+                &[a, b],
+                &aliases,
+                "Source {number}",
+                "IPTV Stream",
+                "Variant {number}"
+            ),
             vec![
                 "Concert — Source 1 (Source 1) — Variant 1",
                 "Concert — Source 1 (Source 1) — Variant 2"
@@ -761,10 +772,16 @@ mod tests {
         let mut set = FavoriteSet::from_stored([legacy.clone()]);
         set.resolve_legacy(std::slice::from_ref(&one));
         assert_eq!(set.keys(), [channel_key(&one)]);
-        assert_eq!(set.toggle(&one, std::slice::from_ref(&one)), Toggle::Removed);
+        assert_eq!(
+            set.toggle(&one, std::slice::from_ref(&one)),
+            Toggle::Removed
+        );
         assert!(set.is_empty());
         let mut set = FavoriteSet::from_stored([legacy]);
-        assert_eq!(set.toggle(&one, std::slice::from_ref(&one)), Toggle::Removed);
+        assert_eq!(
+            set.toggle(&one, std::slice::from_ref(&one)),
+            Toggle::Removed
+        );
         assert!(set.is_empty());
     }
 

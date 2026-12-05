@@ -1696,7 +1696,14 @@ impl DvrSchedule {
         message: &str,
         now: f64,
     ) {
-        self.mark_finished_inner(job_id, success, output_path, message, now, FinishKind::Result);
+        self.mark_finished_inner(
+            job_id,
+            success,
+            output_path,
+            message,
+            now,
+            FinishKind::Result,
+        );
         self.save_logged();
     }
 
@@ -1705,12 +1712,7 @@ impl DvrSchedule {
     /// unlike a recorder result, it never replaces a job that
     /// already finished — a job canceled while it was starting
     /// stays canceled.
-    pub fn mark_finished_scheduler_error(
-        &mut self,
-        job_id: &str,
-        message: &str,
-        now: f64,
-    ) {
+    pub fn mark_finished_scheduler_error(&mut self, job_id: &str, message: &str, now: f64) {
         self.mark_finished_inner(job_id, false, "", message, now, FinishKind::SchedulerError);
         self.save_logged();
     }
@@ -1728,7 +1730,14 @@ impl DvrSchedule {
         message: &str,
         now: f64,
     ) {
-        self.mark_finished_inner(job_id, success, output_path, message, now, FinishKind::Result);
+        self.mark_finished_inner(
+            job_id,
+            success,
+            output_path,
+            message,
+            now,
+            FinishKind::Result,
+        );
         if matches!(outcome, STATUS_PARTIAL | STATUS_STOPPED) {
             if let Some(job) = self.jobs.iter_mut().find(|j| {
                 j.id == job_id && matches!(j.status.as_str(), STATUS_COMPLETED | STATUS_FAILED)

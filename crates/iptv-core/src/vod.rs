@@ -232,10 +232,8 @@ const MOVIE_HINTS: &[&str] = &["vod", "movie", "movies", "film", "films", "cinem
 /// Series buckets key on (provider account, playlist, show)
 /// since Python PR #56: the same show title in two playlists
 /// or two accounts is two series, never one merged folder.
-type SeriesBuckets = BTreeMap<
-    String,
-    BTreeMap<(String, String, String), Vec<(Option<(u32, u32)>, Channel)>>,
->;
+type SeriesBuckets =
+    BTreeMap<String, BTreeMap<(String, String, String), Vec<(Option<(u32, u32)>, Channel)>>>;
 
 fn flat_item(channel: &Channel, category: &str) -> VodItem {
     VodItem {
@@ -298,7 +296,12 @@ pub fn categorize_m3u_vod(channels: &[Channel]) -> VodCatalog {
                 show.to_lowercase(),
             );
             show_display
-                .entry((category.clone(), key.0.clone(), key.1.clone(), key.2.clone()))
+                .entry((
+                    category.clone(),
+                    key.0.clone(),
+                    key.1.clone(),
+                    key.2.clone(),
+                ))
                 .or_insert(show);
             series_by_cat
                 .entry(category)
@@ -330,32 +333,33 @@ fn finish_m3u_catalog(
     // playlists is two bookmarkable items, not a duplicate.
     let mut seen_urls: BTreeMap<(String, String, String), std::collections::HashSet<String>> =
         BTreeMap::new();
-    let add_flat = |catalog: &mut VodCatalog,
-                    seen: &mut BTreeMap<(String, String, String), std::collections::HashSet<String>>,
-                    category: &str,
-                    item: VodItem| {
-        let url = item
-            .channel
-            .as_ref()
-            .map_or(String::new(), |c| c.url.clone());
-        let provider = item.provider_id.clone().unwrap_or_else(|| {
-            item.channel
+    let add_flat =
+        |catalog: &mut VodCatalog,
+         seen: &mut BTreeMap<(String, String, String), std::collections::HashSet<String>>,
+         category: &str,
+         item: VodItem| {
+            let url = item
+                .channel
                 .as_ref()
-                .and_then(|c| c.unknown_attributes.get("provider-id").cloned())
-                .unwrap_or_default()
-        });
-        let scope = item.source_id.clone().unwrap_or_default();
-        let urls = seen
-            .entry((category.to_string(), provider, scope))
-            .or_default();
-        if !url.is_empty() && urls.contains(&url) {
-            return;
-        }
-        if !url.is_empty() {
-            urls.insert(url);
-        }
-        catalog.add(category, item);
-    };
+                .map_or(String::new(), |c| c.url.clone());
+            let provider = item.provider_id.clone().unwrap_or_else(|| {
+                item.channel
+                    .as_ref()
+                    .and_then(|c| c.unknown_attributes.get("provider-id").cloned())
+                    .unwrap_or_default()
+            });
+            let scope = item.source_id.clone().unwrap_or_default();
+            let urls = seen
+                .entry((category.to_string(), provider, scope))
+                .or_default();
+            if !url.is_empty() && urls.contains(&url) {
+                return;
+            }
+            if !url.is_empty() {
+                urls.insert(url);
+            }
+            catalog.add(category, item);
+        };
     for category in order {
         if let Some(shows) = series_by_cat.get(category) {
             for (key, entries) in shows {

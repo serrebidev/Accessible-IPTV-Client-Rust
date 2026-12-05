@@ -213,7 +213,10 @@ pub fn group_tree_path(
     if let Some(first) = parts.first_mut() {
         if first.1 == all_label || first.1 == favorites_label {
             let name = first.1.clone();
-            *first = (format!("category:{name}"), format!("{name} — {playlist_word}"));
+            *first = (
+                format!("category:{name}"),
+                format!("{name} — {playlist_word}"),
+            );
         }
     }
     parts

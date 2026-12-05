@@ -225,7 +225,9 @@ fn shift_catchup_window(start: i64, stop: i64, offset_hours: f64) -> (i64, i64) 
         return (start, stop);
     }
     let shift = offset_hours * 3600.0;
-    if !shift.is_finite() || shift < -9_223_372_036_854_775_808.0 || shift >= 9_223_372_036_854_775_808.0
+    if !shift.is_finite()
+        || shift < -9_223_372_036_854_775_808.0
+        || shift >= 9_223_372_036_854_775_808.0
     {
         return (start, stop);
     }
@@ -978,8 +980,14 @@ mod tests {
             assert_eq!(out, format!("?utc={START}&end={STOP}"), "template {bad}");
         }
         // The helper itself, including the epoch-overflow case.
-        assert_eq!(shift_catchup_window(START, STOP, 2.0), (START - 7200, STOP - 7200));
-        assert_eq!(shift_catchup_window(START, STOP, f64::INFINITY), (START, STOP));
+        assert_eq!(
+            shift_catchup_window(START, STOP, 2.0),
+            (START - 7200, STOP - 7200)
+        );
+        assert_eq!(
+            shift_catchup_window(START, STOP, f64::INFINITY),
+            (START, STOP)
+        );
         assert_eq!(shift_catchup_window(START, STOP, f64::NAN), (START, STOP));
         assert_eq!(
             shift_catchup_window(i64::MIN + 100, STOP, 1.0),
