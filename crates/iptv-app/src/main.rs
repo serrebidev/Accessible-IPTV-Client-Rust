@@ -2892,13 +2892,8 @@ fn retry_dvr_resolves(wiring: &Wiring, now: f64) {
         }
         if job.stop_ts > 0.0 && now >= job.stop_ts {
             wiring.dvr_resolve.borrow_mut().remove(&job_id);
-            wiring.dvr.borrow_mut().mark_finished(
-                &job_id,
-                false,
-                "",
-                "Could not resolve the stream link in time.",
-                now,
-            );
+            wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "Could not resolve the stream link in time.",
+                now, now);
             continue;
         }
         let channel = channel_from_snapshot(&job.channel);
@@ -2949,26 +2944,16 @@ fn handle_dvr_resolve(
             status.set_label("The portal did not answer; the scheduled recording will retry.");
         } else {
             wiring.dvr_resolve.borrow_mut().remove(job_id);
-            wiring.dvr.borrow_mut().mark_finished(
-                job_id,
-                false,
-                "",
-                "Could not resolve the stream link in time.",
-                now,
-            );
+            wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "Could not resolve the stream link in time.",
+                now, now);
             status.set_label("Scheduled recording failed: the stream link could not be resolved.");
         }
         return;
     };
     wiring.dvr_resolve.borrow_mut().remove(job_id);
     if job.stop_ts > 0.0 && now >= job.stop_ts {
-        wiring.dvr.borrow_mut().mark_finished(
-            job_id,
-            false,
-            "",
-            "The recording window closed before the stream link was ready.",
-            now,
-        );
+        wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "The recording window closed before the stream link was ready.",
+            now, now);
         return;
     }
     let mut channel = channel_from_snapshot(&job.channel);
@@ -5708,13 +5693,8 @@ fn start_dvr_job(wiring: &Wiring, status: Status, job_id: &str, now: f64) {
                 ));
             }
             _ => {
-                wiring.dvr.borrow_mut().mark_finished(
-                    job_id,
-                    false,
-                    "",
-                    "This channel has no stream link to record.",
-                    now,
-                );
+                wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "This channel has no stream link to record.",
+                    now, now);
             }
         }
         return;
@@ -5748,13 +5728,8 @@ fn record_dvr_channel(
         true,
         cast_url.as_deref(),
     ) {
-        wiring.dvr.borrow_mut().mark_finished(
-            &job.id,
-            false,
-            "",
-            iptv_core::catchup_direct::ONE_STREAM_REFUSAL,
-            now,
-        );
+        wiring.dvr.borrow_mut().mark_finished_scheduler_error(&job.id, iptv_core::catchup_direct::ONE_STREAM_REFUSAL,
+            now, now);
         return;
     }
     // N16: the scheduled session preempts classification
@@ -5801,7 +5776,7 @@ fn record_dvr_channel(
             wiring
                 .dvr
                 .borrow_mut()
-                .mark_finished(&job.id, false, "", &error, now);
+                .mark_finished_scheduler_error(&job.id, &error, now);
         }
     }
 }
@@ -6007,13 +5982,8 @@ fn run_dvr_actions(wiring: &Wiring, status: Status, now: f64, actions: Vec<DvrAc
                 data,
             } => {
                 if provider_id.is_empty() {
-                    wiring.dvr.borrow_mut().mark_finished(
-                        &job_id,
-                        false,
-                        "",
-                        "Scheduled recording has no provider account.",
-                        now,
-                    );
+                    wiring.dvr.borrow_mut().mark_finished_scheduler_error(job_id, "Scheduled recording has no provider account.",
+                        now, now);
                     continue;
                 }
                 if wiring.dvr_resolve.borrow().contains_key(&job_id) {
