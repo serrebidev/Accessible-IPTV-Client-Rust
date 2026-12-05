@@ -2899,9 +2899,8 @@ fn retry_dvr_resolves(wiring: &Wiring, now: f64) {
         if job.stop_ts > 0.0 && now >= job.stop_ts {
             wiring.dvr_resolve.borrow_mut().remove(&job_id);
             wiring.dvr.borrow_mut().mark_finished_scheduler_error(
-                job_id,
+                &job_id,
                 "Could not resolve the stream link in time.",
-                now,
                 now,
             );
             continue;
@@ -2955,9 +2954,8 @@ fn handle_dvr_resolve(
         } else {
             wiring.dvr_resolve.borrow_mut().remove(job_id);
             wiring.dvr.borrow_mut().mark_finished_scheduler_error(
-                job_id,
+                &job_id,
                 "Could not resolve the stream link in time.",
-                now,
                 now,
             );
             status.set_label("Scheduled recording failed: the stream link could not be resolved.");
@@ -2967,9 +2965,8 @@ fn handle_dvr_resolve(
     wiring.dvr_resolve.borrow_mut().remove(job_id);
     if job.stop_ts > 0.0 && now >= job.stop_ts {
         wiring.dvr.borrow_mut().mark_finished_scheduler_error(
-            job_id,
+            &job_id,
             "The recording window closed before the stream link was ready.",
-            now,
             now,
         );
         return;
@@ -5735,7 +5732,6 @@ fn start_dvr_job(wiring: &Wiring, status: Status, job_id: &str, now: f64) {
                     job_id,
                     "This channel has no stream link to record.",
                     now,
-                    now,
                 );
             }
         }
@@ -5773,7 +5769,6 @@ fn record_dvr_channel(
         wiring.dvr.borrow_mut().mark_finished_scheduler_error(
             &job.id,
             iptv_core::catchup_direct::ONE_STREAM_REFUSAL,
-            now,
             now,
         );
         return;
@@ -6031,7 +6026,6 @@ fn run_dvr_actions(wiring: &Wiring, status: Status, now: f64, actions: Vec<DvrAc
                     wiring.dvr.borrow_mut().mark_finished_scheduler_error(
                         job_id,
                         "Scheduled recording has no provider account.",
-                        now,
                         now,
                     );
                     continue;
