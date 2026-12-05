@@ -6024,7 +6024,7 @@ fn run_dvr_actions(wiring: &Wiring, status: Status, now: f64, actions: Vec<DvrAc
             } => {
                 if provider_id.is_empty() {
                     wiring.dvr.borrow_mut().mark_finished_scheduler_error(
-                        job_id,
+                        &job_id,
                         "Scheduled recording has no provider account.",
                         now,
                     );
