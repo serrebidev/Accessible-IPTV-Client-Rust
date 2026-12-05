@@ -12080,9 +12080,9 @@ fn launch_external(
         .borrow_mut()
         .gate
         .accept(name, exe, &request.url, now_ms());
-    if accepted.is_none() {
+    let Some(generation) = accepted else {
         return false; // Debounced duplicate, as in Python: accepted silently.
-    }
+    };
     let argv = external_argv(name, exe, &request.url, &ipc);
     match iptv_core::hidden_command(&argv[0]).args(&argv[1..]).spawn() {
         Ok(_) => {
@@ -12093,6 +12093,9 @@ fn launch_external(
             true
         }
         Err(error) => {
+            // Python PR #56: a plain launch failure releases its
+            // debounce at once, so the retry is not swallowed.
+            player.borrow_mut().gate.release(generation);
             status.set_label(&trf(
                 "Could not start {name}: {error}",
                 &[("name", name), ("error", &error.to_string())],
