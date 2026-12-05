@@ -10910,8 +10910,11 @@ fn ensure_guide_ui(slot: &Rc<RefCell<Option<GuideUi>>>) -> GuideUi {
                 return;
             }
             let guide = guide.borrow();
-            let haystack = guide.text.to_lowercase();
-            let needle = query.to_lowercase();
+            // Python PR #56: fold without changing length, so
+            // the caret lands on the match in the original text;
+            // a Turkish guide folds its I pairs within themselves.
+            let haystack = iptv_core::guide::fold_guide_text(&guide.text, &guide.language);
+            let needle = iptv_core::guide::fold_guide_text(&query, &guide.language);
             match haystack.find(&needle) {
                 Some(byte_index) => {
                     let char_index = haystack[..byte_index].chars().count();
@@ -23997,6 +24000,7 @@ fn open_recent_channels(wiring: &Wiring, status: Status) {
         &aliases,
         &tr("Source {number}"),
         &tr("IPTV Stream"),
+        &tr("Variant {number}"),
     );
     list.set_items(&labels.iter().map(String::as_str).collect::<Vec<_>>());
     list.set_selection(0, true);

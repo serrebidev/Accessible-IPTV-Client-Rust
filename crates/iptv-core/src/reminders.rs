@@ -239,7 +239,9 @@ pub fn reminder_channel_key(channel: &Channel) -> String {
         .get("provider-id")
         .or_else(|| channel.unknown_attributes.get("playlist-id"))
         .map_or("", String::as_str);
-    let identity = favorites::channel_key(channel);
+    // Python PR #56: reminders keep the LEGACY identity, so rows
+    // stored before the portal-key change keep matching.
+    let identity = favorites::legacy_channel_key(channel);
     if identity.is_empty() {
         return String::new();
     }

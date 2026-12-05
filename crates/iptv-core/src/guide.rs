@@ -298,6 +298,36 @@ fn numbered(line: &str) -> Option<(String, String)> {
     None
 }
 
+/// Case-fold guide text for Find without changing its length, so
+/// match offsets stay exact (port of `UserGuideDialog._fold`,
+/// Python PR #56): a char whose lowercase is not exactly one char
+/// is kept as it is, and for a Turkish guide the dotted/dotless
+/// I pairs fold within themselves first (I to ı, İ to i).
+#[must_use]
+pub fn fold_guide_text(text: &str, language: &str) -> String {
+    let prepared: String = if language == "tr" {
+        text.chars()
+            .map(|c| match c {
+                'I' => 'ı',
+                'İ' => 'i',
+                other => other,
+            })
+            .collect()
+    } else {
+        text.to_string()
+    };
+    prepared
+        .chars()
+        .map(|c| {
+            let mut lowered = c.to_lowercase();
+            match (lowered.next(), lowered.next()) {
+                (Some(single), None) => single,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
 /// Turn guide Markdown into the plain text shown in the help window
 /// (port of `render`).
 #[must_use]
@@ -516,6 +546,25 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = "# User Guide {#user-guide}\n\nWelcome to **Accessible** IPTV with `code` and a [link](https://example.com) plus [jump](#part).\n\n## First Steps\n\n- Open a playlist\n- Press Enter\n  continued line\n\n1. One\n2. Two\n\n<!-- hidden -->\nText after.\n";
+
+    #[test]
+    fn turkish_search_folds_i_pairs_without_shifting_offsets() {
+        // Python test_turkish_search_selects_the_correct_heading_in_both_cases
+        // (PR #56): in a Turkish guide, I folds to dotless ı and
+        // İ to plain i, char for char, so a match's offset in the
+        // folded text is its offset in the original.
+        let text = "IŞIK İYİ";
+        let folded = fold_guide_text(text, "tr");
+        assert_eq!(folded, "ışık iyi");
+        assert_eq!(folded.chars().count(), text.chars().count());
+        let byte_index = folded.find("iyi").expect("match");
+        assert_eq!(folded[..byte_index].chars().count(), 5);
+        // Outside Turkish, İ keeps the length-preserving rule:
+        // its full lowercase is two chars, so it survives as-is.
+        let folded_en = fold_guide_text(text, "en");
+        assert_eq!(folded_en.chars().count(), text.chars().count());
+        assert_eq!(folded_en, "işik İyİ");
+    }
 
     #[test]
     fn render_builds_sections_and_plain_text() {

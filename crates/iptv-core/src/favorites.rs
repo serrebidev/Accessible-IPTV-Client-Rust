@@ -25,13 +25,14 @@ pub fn display_name(channel: &Channel) -> &str {
     ""
 }
 
-/// Stable identity for a channel, or an empty string when there is nothing
-/// to key on. Parts are provider type, provider id, stream id, tvg-id and
-/// display name, in that order, with blank parts dropped. The stream URL is
-/// never a part, so credential-bearing or refreshed URLs cannot leak into
-/// stored favorite state.
+/// The original display-metadata key used by older saved records
+/// (Python `legacy_channel_key`): provider type, provider id,
+/// stream id, tvg-id and display name, in that order, with blank
+/// parts dropped. The stream URL is never a part, so
+/// credential-bearing or refreshed URLs cannot leak into stored
+/// favorite state.
 #[must_use]
-pub fn channel_key(channel: &Channel) -> String {
+pub fn legacy_channel_key(channel: &Channel) -> String {
     let attribute = |key: &str| {
         channel
             .unknown_attributes
@@ -60,6 +61,70 @@ pub fn channel_key(channel: &Channel) -> String {
 /// Backslashes are escaped first so an escaped separator stays unambiguous.
 fn escape_key_part(part: &str) -> String {
     part.replace('\\', "\\\\").replace('|', "\\|")
+}
+
+/// Stable identity for a channel (Python `channel_key`, PR #56):
+/// a Stalker channel keys on its portal identity — two rows the
+/// portal lists under one name with different play commands are
+/// different channels — and everything else keeps the legacy
+/// display-metadata key.
+#[must_use]
+pub fn channel_key(channel: &Channel) -> String {
+    if crate::reminders::portal_identity(channel).is_some() {
+        format!("stalker:{}", crate::reminders::station_key(channel))
+    } else {
+        legacy_channel_key(channel)
+    }
+}
+
+/// Upgrade stored legacy Stalker keys to portal keys (Python
+/// `resolve_legacy_keys`): a legacy key is replaced only when
+/// every current Stalker row carrying it resolves to the SAME
+/// portal key; an ambiguous legacy key stays as it is, and the
+/// surviving order is preserved without duplicates.
+#[must_use]
+pub fn resolve_legacy_keys(keys: &[String], channels: &[Channel]) -> Vec<String> {
+    use std::collections::{HashMap, HashSet};
+    let wanted: HashSet<&str> = keys
+        .iter()
+        .map(String::as_str)
+        .filter(|key| key.starts_with("stalker|"))
+        .collect();
+    if wanted.is_empty() {
+        return keys.to_vec();
+    }
+    let mut matches: HashMap<String, Option<String>> = HashMap::new();
+    for channel in channels {
+        if attribute(channel, "provider-type") != "stalker" {
+            continue;
+        }
+        let old = legacy_channel_key(channel);
+        if !wanted.contains(old.as_str()) {
+            continue;
+        }
+        let new = channel_key(channel);
+        match matches.entry(old) {
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(Some(new));
+            }
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if slot.get().as_deref() != Some(new.as_str()) {
+                    slot.insert(None);
+                }
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    keys.iter()
+        .map(|key| {
+            matches
+                .get(key)
+                .cloned()
+                .flatten()
+                .unwrap_or_else(|| key.clone())
+        })
+        .filter(|key| seen.insert(key.clone()))
+        .collect()
 }
 
 /// Coerce stored favorite values into an ordered, duplicate-free key list:
@@ -95,7 +160,13 @@ fn attribute<'a>(channel: &'a Channel, key: &str) -> &'a str {
 /// in the recently-watched history.
 #[must_use]
 pub fn history_key(channel: &Channel) -> String {
-    let key = channel_key(channel);
+    history_key_for(channel, &channel_key(channel))
+}
+
+/// [`history_key`] for a key computed by the caller (Python
+/// `_history_key`).
+fn history_key_for(channel: &Channel, key: &str) -> String {
+    let key = key.to_string();
     if key.is_empty()
         || !attribute(channel, "provider-id").is_empty()
         || attribute(channel, "playlist-id").is_empty()
@@ -140,11 +211,19 @@ pub fn history_channels(keys: &[String], channels: &[Channel]) -> Vec<Channel> {
     let legacy_names: HashSet<String> = keys.iter().map(|k| legacy_history_name(k)).collect();
     let mut matches: HashMap<String, Option<Channel>> = HashMap::new();
     for channel in channels {
-        let old = channel_key(channel);
-        if !legacy_names.contains(&old) {
-            continue;
-        }
-        let current = history_key(channel);
+        // Python PR #56: a Stalker row matches under both its
+        // legacy key and its portal key; other rows under their
+        // channel key and its source-qualified history form.
+        let (old, current) = if attribute(channel, "provider-type") == "stalker" {
+            (legacy_channel_key(channel), channel_key(channel))
+        } else {
+            let old = channel_key(channel);
+            if !legacy_names.contains(&old) {
+                continue;
+            }
+            let current = history_key_for(channel, &old);
+            (old, current)
+        };
         for key in [old, current.clone()] {
             if !wanted.contains(key.as_str()) {
                 continue;
@@ -155,7 +234,12 @@ pub fn history_channels(keys: &[String], channels: &[Channel]) -> Vec<Channel> {
                 }
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
                     if let Some(previous) = slot.get() {
-                        if history_key(previous) != current || previous.url != channel.url {
+                        // Portal keys already distinguish the
+                        // rows, so the URL is not compared for
+                        // them (a Stalker row has no stable URL).
+                        if history_key(previous) != current
+                            || (!current.starts_with("stalker:") && previous.url != channel.url)
+                        {
                             slot.insert(None);
                         }
                     }
@@ -191,8 +275,8 @@ pub fn history_labels(
     aliases: &std::collections::BTreeMap<String, String>,
     source_template: &str,
     fallback_name: &str,
+    variant_template: &str,
 ) -> Vec<String> {
-    use std::collections::HashMap;
     let source_of = |channel: &Channel| -> Option<String> {
         let provider = attribute(channel, "provider-id");
         if !provider.is_empty() {
@@ -205,7 +289,7 @@ pub fn history_labels(
             Some(playlist.to_string())
         }
     };
-    let mut names: Vec<String> = channels
+    let names: Vec<String> = channels
         .iter()
         .map(|channel| {
             let name = display_name(channel);
@@ -216,19 +300,37 @@ pub fn history_labels(
             }
         })
         .collect();
+    let sources: Vec<Option<String>> = channels.iter().map(source_of).collect();
+    label_passes(names, &sources, aliases, source_template, variant_template)
+}
+
+/// The disambiguation passes shared by history rows and VOD
+/// listings (Python `history_labels`): a name shared by several
+/// rows gains its source label; a label still repeated after
+/// that gains a source number; a label STILL repeated gains
+/// " — Variant {number}" (Python PR #56), numbered per repeated
+/// label in row order.
+pub(crate) fn label_passes(
+    mut names: Vec<String>,
+    sources: &[Option<String>],
+    aliases: &std::collections::BTreeMap<String, String>,
+    source_template: &str,
+    variant_template: &str,
+) -> Vec<String> {
+    use std::collections::HashMap;
     let mut counts: HashMap<String, usize> = HashMap::new();
     for name in &names {
         *counts.entry(name.to_lowercase()).or_default() += 1;
     }
-    let mut sources: HashMap<Option<String>, usize> = HashMap::new();
-    let number_for = |sources: &mut HashMap<Option<String>, usize>, source: Option<String>| {
-        let next = sources.len() + 1;
-        *sources.entry(source).or_insert(next)
-    };
-    for (index, channel) in channels.iter().enumerate() {
+    let mut source_numbers: HashMap<Option<String>, usize> = HashMap::new();
+    let number_for =
+        |numbers: &mut HashMap<Option<String>, usize>, source: Option<String>| {
+            let next = numbers.len() + 1;
+            *numbers.entry(source).or_insert(next)
+        };
+    for (index, source) in sources.iter().enumerate() {
         if counts[&names[index].to_lowercase()] > 1 {
-            let source = source_of(channel);
-            let number = number_for(&mut sources, source.clone());
+            let number = number_for(&mut source_numbers, source.clone());
             let label = source
                 .as_ref()
                 .and_then(|key| aliases.get(key))
@@ -242,12 +344,28 @@ pub fn history_labels(
     for name in &names {
         *repeated.entry(name.to_lowercase()).or_default() += 1;
     }
-    for (index, channel) in channels.iter().enumerate() {
+    for (index, source) in sources.iter().enumerate() {
         if repeated[&names[index].to_lowercase()] > 1 {
-            let source = source_of(channel);
-            let number = number_for(&mut sources, source);
+            let number = number_for(&mut source_numbers, source.clone());
             let number_label = source_template.replace("{number}", &number.to_string());
             names[index] = format!("{} ({})", names[index], number_label);
+        }
+    }
+    let mut repeated: HashMap<String, usize> = HashMap::new();
+    for name in &names {
+        *repeated.entry(name.to_lowercase()).or_default() += 1;
+    }
+    let mut variants: HashMap<String, usize> = HashMap::new();
+    for name in &mut names {
+        let folded = name.to_lowercase();
+        if repeated[&folded] > 1 {
+            let number = {
+                let entry = variants.entry(folded).or_default();
+                *entry += 1;
+                *entry
+            };
+            let number_label = variant_template.replace("{number}", &number.to_string());
+            *name = format!("{name} — {number_label}");
         }
     }
     names
@@ -263,7 +381,7 @@ pub fn remember_recent_history(keys: &[String], channel: &Channel) -> Vec<String
     if key.is_empty() || keys.first().is_some_and(|front| front == &key) {
         return keys.to_vec();
     }
-    let plain = channel_key(channel);
+    let plain = legacy_channel_key(channel);
     let mut next = vec![key.clone()];
     next.extend(
         keys.iter()
@@ -347,19 +465,45 @@ impl FavoriteSet {
 
     /// Add the channel when absent, remove it when present. Toggling the
     /// same channel twice restores the original set exactly.
-    pub fn toggle(&mut self, channel: &Channel) -> Toggle {
+    /// `channels` is the current channel list, used to retire a
+    /// Stalker channel's legacy key alongside its portal key
+    /// (Python `toggle(..., channels=...)`, PR #56).
+    pub fn toggle(&mut self, channel: &Channel, channels: &[Channel]) -> Toggle {
         let key = channel_key(channel);
         if key.is_empty() {
             return Toggle::Unchanged;
         }
-        if let Some(position) = self.keys.iter().position(|stored| stored == &key) {
-            self.keys.remove(position);
-            self.index.remove(&key);
+        let mut remove = vec![key.clone()];
+        if key.starts_with("stalker:") {
+            let old = legacy_channel_key(channel);
+            if self.index.contains(&old)
+                && resolve_legacy_keys(std::slice::from_ref(&old), channels)
+                    == std::slice::from_ref(&key)
+            {
+                remove.push(old);
+            }
+        }
+        if remove.iter().any(|stored| self.index.contains(stored)) {
+            self.keys.retain(|stored| !remove.contains(stored));
+            for stored in &remove {
+                self.index.remove(stored);
+            }
             Toggle::Removed
         } else {
             self.index.insert(key.clone());
             self.keys.push(key);
             Toggle::Added
+        }
+    }
+
+    /// Rewrite stored legacy Stalker keys to their portal keys
+    /// against the current channels (Python resolves them when
+    /// the favorites cache is invalidated, PR #56).
+    pub fn resolve_legacy(&mut self, channels: &[Channel]) {
+        let resolved = resolve_legacy_keys(&self.keys, channels);
+        if resolved != self.keys {
+            self.index = resolved.iter().cloned().collect();
+            self.keys = resolved;
         }
     }
 
@@ -450,7 +594,8 @@ mod tests {
                 &[a.clone(), b.clone()],
                 &aliases,
                 "Source {number}",
-                "IPTV Stream"
+                "IPTV Stream",
+                "Variant {number}"
             ),
             vec!["Concert — First", "Concert — Second"]
         );
@@ -461,8 +606,25 @@ mod tests {
         .into_iter()
         .collect();
         assert_eq!(
-            history_labels(&[a, b], &same, "Source {number}", "IPTV Stream"),
+            history_labels(&[a, b], &same, "Source {number}", "IPTV Stream", "Variant {number}"),
             vec!["Concert — Home (Source 1)", "Concert — Home (Source 2)"]
+        );
+    }
+
+    #[test]
+    fn history_labels_number_still_repeated_labels_as_variants() {
+        // Python PR #56: two rows from the SAME source with one
+        // name stay identical through the source passes, so the
+        // variant pass numbers them.
+        let a = station("a", "Concert");
+        let b = station("a", "Concert");
+        let aliases = std::collections::BTreeMap::new();
+        assert_eq!(
+            history_labels(&[a, b], &aliases, "Source {number}", "IPTV Stream", "Variant {number}"),
+            vec![
+                "Concert — Source 1 (Source 1) — Variant 1",
+                "Concert — Source 1 (Source 1) — Variant 2"
+            ]
         );
     }
 
@@ -541,13 +703,68 @@ mod tests {
     fn toggle_is_exactly_once_and_unkeyable_channels_do_not_change_the_set() {
         let mut set = FavoriteSet::default();
         let entry = channel("#EXTINF:-1,BBC One\nhttp://a/1\n");
-        assert_eq!(set.toggle(&entry), Toggle::Added);
+        assert_eq!(set.toggle(&entry, &[]), Toggle::Added);
         assert!(set.is_favorite(&entry));
-        assert_eq!(set.toggle(&entry), Toggle::Removed);
+        assert_eq!(set.toggle(&entry, &[]), Toggle::Removed);
         assert!(!set.is_favorite(&entry));
         assert!(set.is_empty());
         let bare = channel("http://a\n");
-        assert_eq!(set.toggle(&bare), Toggle::Unchanged);
+        assert_eq!(set.toggle(&bare, &[]), Toggle::Unchanged);
+        assert!(set.is_empty());
+    }
+
+    fn stalker_row(id: &str, cmd: &str) -> Channel {
+        let mut attrs = std::collections::BTreeMap::new();
+        attrs.insert("provider-type".to_string(), "stalker".to_string());
+        attrs.insert("provider-id".to_string(), "portal-a".to_string());
+        attrs.insert("cmd".to_string(), cmd.to_string());
+        attrs.insert("id".to_string(), id.to_string());
+        Channel {
+            name: "Portal One".to_string(),
+            group: String::new(),
+            url: String::new(),
+            tvg_id: String::new(),
+            tvg_name: String::new(),
+            tvg_logo: String::new(),
+            unknown_attributes: attrs,
+        }
+    }
+
+    #[test]
+    fn stalker_favorites_distinguish_same_name_rows_and_keep_safe_legacy_keys() {
+        // Python test_stalker_favorites_and_history_distinguish_same_name_
+        // and_keep_safe_legacy_keys (PR #56): same-name portal rows
+        // key apart by portal identity; a legacy key upgrades only
+        // when it names exactly one current row.
+        let one = stalker_row("17", "ffmpeg http://portal/live/17");
+        let two = stalker_row("18", "ffmpeg http://portal/live/18");
+        assert_eq!(legacy_channel_key(&one), legacy_channel_key(&two));
+        assert_ne!(channel_key(&one), channel_key(&two));
+        assert!(channel_key(&one).starts_with("stalker:"));
+        let legacy = legacy_channel_key(&one);
+        // Ambiguous while both rows are present: the legacy key stays.
+        assert_eq!(
+            resolve_legacy_keys(std::slice::from_ref(&legacy), &[one.clone(), two.clone()]),
+            vec![legacy.clone()]
+        );
+        // Unambiguous with one row: it upgrades, and history
+        // resolves the stored legacy key to that row.
+        assert_eq!(
+            resolve_legacy_keys(std::slice::from_ref(&legacy), std::slice::from_ref(&one)),
+            vec![channel_key(&one)]
+        );
+        assert_eq!(
+            history_channels(std::slice::from_ref(&legacy), std::slice::from_ref(&one)),
+            vec![one.clone()]
+        );
+        // Toggling retires the legacy alias with the portal key.
+        let mut set = FavoriteSet::from_stored([legacy.clone()]);
+        set.resolve_legacy(std::slice::from_ref(&one));
+        assert_eq!(set.keys(), [channel_key(&one)]);
+        assert_eq!(set.toggle(&one, std::slice::from_ref(&one)), Toggle::Removed);
+        assert!(set.is_empty());
+        let mut set = FavoriteSet::from_stored([legacy]);
+        assert_eq!(set.toggle(&one, std::slice::from_ref(&one)), Toggle::Removed);
         assert!(set.is_empty());
     }
 
@@ -559,10 +776,10 @@ mod tests {
         let alpha = channel("#EXTINF:-1,Alpha\nu1\n");
         let bravo = channel("#EXTINF:-1,Bravo\nu2\n");
         assert!(set.is_favorite(&alpha));
-        assert_eq!(set.toggle(&alpha), Toggle::Removed);
+        assert_eq!(set.toggle(&alpha, &[]), Toggle::Removed);
         assert!(!set.is_favorite(&alpha));
         assert!(set.is_favorite(&bravo));
-        assert_eq!(set.toggle(&alpha), Toggle::Added);
+        assert_eq!(set.toggle(&alpha, &[]), Toggle::Added);
         assert!(set.is_favorite(&alpha));
         assert_eq!(
             set,

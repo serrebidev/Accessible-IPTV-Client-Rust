@@ -450,7 +450,7 @@ impl BrowserWorker {
     ) -> Option<FavoriteToggle> {
         let channel = self.playlist.channels().get(playlist_index)?;
         let name = display_name(channel).to_owned();
-        let toggle = self.favorites.toggle(channel);
+        let toggle = self.favorites.toggle(channel, self.playlist.channels());
         let announcement = match toggle {
             Toggle::Added => format!("Added {} to Favorites.", announced_name(&name)),
             Toggle::Removed => {
@@ -542,6 +542,9 @@ impl BrowserWorker {
                 let previous = std::mem::replace(&mut self.playlist, replacement);
                 std::thread::spawn(move || drop(previous));
                 self.playlist_extras = self.pending_extras;
+                // Python PR #56: stored legacy Stalker keys
+                // resolve against each fresh channel set.
+                self.favorites.resolve_legacy(self.playlist.channels());
                 self.loading = self.awaiting_final;
             }
             self.searching = false;
