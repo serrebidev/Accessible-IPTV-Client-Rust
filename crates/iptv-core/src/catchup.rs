@@ -226,8 +226,7 @@ fn shift_catchup_window(start: i64, stop: i64, offset_hours: f64) -> (i64, i64) 
     }
     let shift = offset_hours * 3600.0;
     if !shift.is_finite()
-        || shift < -9_223_372_036_854_775_808.0
-        || shift >= 9_223_372_036_854_775_808.0
+        || !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&shift)
     {
         return (start, stop);
     }
@@ -380,8 +379,7 @@ pub fn xtream_timeshift_url(channel: &Channel, start: i64, stop: i64) -> String 
     } else {
         let shift_seconds = offset_hours * 3600.0;
         let shifted = if shift_seconds.is_finite()
-            && shift_seconds >= -9_223_372_036_854_775_808.0
-            && shift_seconds < 9_223_372_036_854_775_808.0
+            && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&shift_seconds)
         {
             #[allow(clippy::cast_possible_truncation)] // range-checked above
             let shift_seconds = shift_seconds as i64;
