@@ -6942,20 +6942,15 @@ fn show_items_at(items_box: ListBox, showing: &[VodItem], selection: usize) {
                 .map_or_else(|| item.name.clone(), |channel| channel.name.clone())
         })
         .collect();
-    let sources: Vec<String> = showing
+    let sources: Vec<Option<String>> = showing
         .iter()
-        .map(|item| {
-            item.source_label
-                .clone()
-                .or_else(|| item.source_id.clone())
-                .unwrap_or_default()
-        })
+        .map(|item| item.source_id.clone().or_else(|| item.provider_id.clone()))
         .collect();
     let labels = iptv_core::favorites::label_passes(
-        &names,
+        names,
         &sources,
-        &std::collections::HashMap::new(),
-        &tr("from {source}"),
+        &std::collections::BTreeMap::new(),
+        &tr("Source {number}"),
         &tr("Variant {number}"),
     );
     fill_items(items_box, &labels, selection);
