@@ -2954,7 +2954,7 @@ fn handle_dvr_resolve(
         } else {
             wiring.dvr_resolve.borrow_mut().remove(job_id);
             wiring.dvr.borrow_mut().mark_finished_scheduler_error(
-                &job_id,
+                job_id,
                 "Could not resolve the stream link in time.",
                 now,
             );
@@ -2965,7 +2965,7 @@ fn handle_dvr_resolve(
     wiring.dvr_resolve.borrow_mut().remove(job_id);
     if job.stop_ts > 0.0 && now >= job.stop_ts {
         wiring.dvr.borrow_mut().mark_finished_scheduler_error(
-            &job_id,
+            job_id,
             "The recording window closed before the stream link was ready.",
             now,
         );
