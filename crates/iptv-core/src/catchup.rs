@@ -208,6 +208,37 @@ fn token_value(
     }
 }
 
+/// Whether an epoch second is representable as a UTC instant
+/// (Python's wall-clock conversion raises `OverflowError` past
+/// the representable range).
+fn utc_representable(epoch: i64) -> bool {
+    chrono::Utc.timestamp_opt(epoch, 0).single().is_some()
+}
+
+/// Apply the provider's catch-up offset to both endpoints, or
+/// keep the entire original window (port of
+/// `_shift_catchup_window`, Python PR #56): an invalid or
+/// unrepresentable shift must not adjust one endpoint and break
+/// the window.
+fn shift_catchup_window(start: i64, stop: i64, offset_hours: f64) -> (i64, i64) {
+    if offset_hours == 0.0 || !offset_hours.is_finite() {
+        return (start, stop);
+    }
+    let shift = offset_hours * 3600.0;
+    if !shift.is_finite() || shift < -9_223_372_036_854_775_808.0 || shift >= 9_223_372_036_854_775_808.0
+    {
+        return (start, stop);
+    }
+    #[allow(clippy::cast_possible_truncation)] // range-checked above
+    let shift = shift as i64;
+    match (start.checked_sub(shift), stop.checked_sub(shift)) {
+        (Some(first), Some(last)) if utc_representable(first) && utc_representable(last) => {
+            (first, last)
+        }
+        _ => (start, stop),
+    }
+}
+
 /// Fill a `catchup-source` template in, or None when the source is not a
 /// template (port of `_expand_catchup_template`).
 #[must_use]
@@ -227,10 +258,7 @@ pub fn expand_catchup_template(
     {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)] // whole-hour offsets in practice
-    let shift = (offset_hours * 3600.0) as i64;
-    let start = start - shift;
-    let stop = stop - shift;
+    let (start, stop) = shift_catchup_window(start, stop, offset_hours);
     let wall_start = wall_naive(start, tz_name);
     let wall_end = wall_naive(stop, tz_name);
     let mut expanded = text.to_string();
@@ -337,11 +365,35 @@ pub fn xtream_timeshift_url(channel: &Channel, start: i64, stop: i64) -> String 
         }
     }
     let duration = ((stop - start) / 60).max(1);
-    #[allow(clippy::cast_possible_truncation)] // whole-hour offsets in practice
-    let offset_seconds = attr(channel, "catchup-offset")
+    // Python PR #56: the offset shifts the wall-clock window as a
+    // whole or not at all — a non-finite or unrepresentable shift
+    // keeps the unadjusted start.
+    let offset_hours = attr(channel, "catchup-offset")
         .parse::<f64>()
-        .map_or(0, |h| (h * 3600.0) as i64);
-    let wall = wall_naive(start - offset_seconds, attr(channel, "catchup-timezone"));
+        .unwrap_or(0.0);
+    let timezone = attr(channel, "catchup-timezone");
+    let wall_start = wall_naive(start, timezone);
+    let wall = if offset_hours == 0.0 || !offset_hours.is_finite() {
+        wall_start
+    } else {
+        let shift_seconds = offset_hours * 3600.0;
+        let shifted = if shift_seconds.is_finite()
+            && shift_seconds >= -9_223_372_036_854_775_808.0
+            && shift_seconds < 9_223_372_036_854_775_808.0
+        {
+            #[allow(clippy::cast_possible_truncation)] // range-checked above
+            let shift_seconds = shift_seconds as i64;
+            chrono::Duration::try_seconds(shift_seconds).and_then(|delta| {
+                // Both endpoints must shift (Python validates the
+                // whole window); only the start reaches the URL.
+                let _ = wall_naive(stop, timezone).checked_sub_signed(delta)?;
+                wall_start.checked_sub_signed(delta)
+            })
+        } else {
+            None
+        };
+        shifted.unwrap_or(wall_start)
+    };
     let stamp = fmt_wall(wall, "%Y-%m-%d:%H-%M");
     let mut url = format!(
         "{scheme}://{authority}/timeshift/{user}/{password}/{duration}/{stamp}/{stream_id}.ts"
@@ -431,9 +483,8 @@ pub fn build_catchup_url(channel: &Channel, start: i64, stop: i64, now: i64) -> 
     if !last.chars().all(|c| c.is_ascii_digit()) || last.is_empty() {
         src = format!("{src}/{stream_id}");
     }
-    #[allow(clippy::cast_possible_truncation)] // whole-hour offsets in practice
-    let shift = (offset_hours * 3600.0) as i64;
-    let start_local = wall_naive(start - shift, tz);
+    let (shifted_start, _) = shift_catchup_window(start, stop, offset_hours);
+    let start_local = wall_naive(shifted_start, tz);
     let duration = ((stop - start) / 60).max(1);
     let ctype = {
         let t = attr(channel, "catchup-type");
@@ -892,6 +943,60 @@ mod tests {
         assert_eq!(
             xtream_timeshift_url(&ch_utc, START, STOP),
             "http://example.com/timeshift/user/pass/60/2026-11-01:18-00/123.ts"
+        );
+    }
+
+    #[test]
+    fn invalid_archive_offset_preserves_the_unadjusted_window() {
+        // Python test_invalid_archive_offset_preserves_the_unadjusted_window
+        // (PR #56): a non-finite or unrepresentable offset leaves
+        // both endpoints untouched in every URL builder; a valid
+        // offset still shifts.
+        for bad in ["inf", "-inf", "NaN", "1e15"] {
+            let ch = channel(
+                "http://example.com/live/user/pass/123.ts",
+                &[
+                    ("catchup", "xc"),
+                    ("catchup-timezone", "UTC"),
+                    ("catchup-offset", bad),
+                ],
+            );
+            assert_eq!(
+                xtream_timeshift_url(&ch, START, STOP),
+                "http://example.com/timeshift/user/pass/60/2026-11-01:18-00/123.ts",
+                "xtream offset {bad}"
+            );
+            let out = expand_catchup_template(
+                "?utc=${start}&end=${end}",
+                START,
+                STOP,
+                bad.parse().unwrap_or(0.0),
+                "UTC",
+                START,
+            )
+            .expect("template");
+            assert_eq!(out, format!("?utc={START}&end={STOP}"), "template {bad}");
+        }
+        // The helper itself, including the epoch-overflow case.
+        assert_eq!(shift_catchup_window(START, STOP, 2.0), (START - 7200, STOP - 7200));
+        assert_eq!(shift_catchup_window(START, STOP, f64::INFINITY), (START, STOP));
+        assert_eq!(shift_catchup_window(START, STOP, f64::NAN), (START, STOP));
+        assert_eq!(
+            shift_catchup_window(i64::MIN + 100, STOP, 1.0),
+            (i64::MIN + 100, STOP)
+        );
+        // A valid offset still shifts the Xtream stamp back.
+        let ch = channel(
+            "http://example.com/live/user/pass/123.ts",
+            &[
+                ("catchup", "xc"),
+                ("catchup-timezone", "UTC"),
+                ("catchup-offset", "2"),
+            ],
+        );
+        assert_eq!(
+            xtream_timeshift_url(&ch, START, STOP),
+            "http://example.com/timeshift/user/pass/60/2026-11-01:16-00/123.ts"
         );
     }
 
