@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.55
+
+Recording, casting, playlist and VOD fixes from the Python client's latest update. A recording result that arrives after the stop deadline now replaces the temporary stop-timed-out failure instead of being lost, and a scheduler-side failure to start can no longer overwrite a recording you already cancelled. Starting a new cast protects it from the previous one: a late answer from an earlier cast can neither stop nor replace the cast you started last. Catch-up archive offsets now shift the whole window or not at all, so a broken offset value can no longer produce a wrong archive address. Stalker favourites and history tell same-name channels from one portal apart by their portal identity, and favourites saved by older versions still match safely. A playlist category literally named All Channels or Favorites no longer collides with the built-in categories. VOD series and movies from different playlists stay apart even when they share a name or an address, repeated VOD names are told apart in the list, provider guides are tracked per account so one account's failed refresh leaves the others' guides in place, and Find in a Turkish user guide now lands on the right text.
+
 ## 0.4.54
 
 - Fixes the release build: two functions that grew with the PR #55 port crossed the project's clippy line limit, so the 0.4.53 release run failed its gate and was never published. No behaviour changes from 0.4.53.
