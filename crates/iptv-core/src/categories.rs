@@ -255,6 +255,31 @@ mod tests {
     use super::*;
     use crate::parse_m3u;
 
+    #[test]
+    fn imported_categories_do_not_share_the_builtin_tree_nodes() {
+        // Python test_imported_categories_do_not_share_the_
+        // builtin_tree_nodes (PR #56): a group literally named
+        // like a built-in takes its own node key and a
+        // " — Playlist" display suffix; other groups pass
+        // through untouched.
+        let path = group_tree_path("Favorites", "All Channels", "Favorites", "Playlist");
+        assert_eq!(
+            path,
+            vec![(
+                "category:Favorites".to_string(),
+                "Favorites — Playlist".to_string()
+            )]
+        );
+        let path = group_tree_path("All Channels", "All Channels", "Favorites", "Playlist");
+        assert_eq!(path[0].0, "category:All Channels");
+        let path = group_tree_path("News", "All Channels", "Favorites", "Playlist");
+        assert_eq!(path, vec![("News".to_string(), "News".to_string())]);
+        // Only the FIRST part is special: a subgroup may reuse
+        // the name freely.
+        let path = group_tree_path("News > Favorites", "All Channels", "Favorites", "Playlist");
+        assert_eq!(path[1], ("Favorites".to_string(), "Favorites".to_string()));
+    }
+
     fn sample() -> Vec<Channel> {
         parse_m3u(
             "#EXTINF:-1 group-title=\"News\",Alpha\n\
