@@ -310,7 +310,7 @@ pub fn history_labels(
 /// that gains a source number; a label STILL repeated gains
 /// " — Variant {number}" (Python PR #56), numbered per repeated
 /// label in row order.
-pub(crate) fn label_passes(
+pub fn label_passes(
     mut names: Vec<String>,
     sources: &[Option<String>],
     aliases: &std::collections::BTreeMap<String, String>,

@@ -229,7 +229,13 @@ const SERIES_HINTS: &[&str] = &["series", "tv show", "tv shows", "shows", "sezon
 const MOVIE_HINTS: &[&str] = &["vod", "movie", "movies", "film", "films", "cinema", "peli"];
 
 /// category -> show key -> [(season/episode, channel)]
-type SeriesBuckets = BTreeMap<String, BTreeMap<String, Vec<(Option<(u32, u32)>, Channel)>>>;
+/// Series buckets key on (provider account, playlist, show)
+/// since Python PR #56: the same show title in two playlists
+/// or two accounts is two series, never one merged folder.
+type SeriesBuckets = BTreeMap<
+    String,
+    BTreeMap<(String, String, String), Vec<(Option<(u32, u32)>, Channel)>>,
+>;
 
 fn flat_item(channel: &Channel, category: &str) -> VodItem {
     VodItem {
@@ -255,7 +261,7 @@ pub fn categorize_m3u_vod(channels: &[Channel]) -> VodCatalog {
     let mut movie_by_cat: BTreeMap<String, Vec<VodItem>> = BTreeMap::new();
     // category -> show key -> [(se, channel)]
     let mut series_by_cat: SeriesBuckets = BTreeMap::new();
-    let mut show_display: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut show_display: BTreeMap<(String, String, String, String), String> = BTreeMap::new();
     for channel in channels {
         let name = if channel.name.trim().is_empty() {
             channel.tvg_name.trim()
@@ -280,9 +286,19 @@ pub fn categorize_m3u_vod(channels: &[Channel]) -> VodCatalog {
         }
         if is_series && !is_movie {
             let show = series_title(name);
-            let key = show.to_lowercase();
+            let key = (
+                channel
+                    .unknown_attributes
+                    .get("provider-id")
+                    .cloned()
+                    .unwrap_or_default(),
+                crate::sources::channel_scope(channel)
+                    .unwrap_or_default()
+                    .to_string(),
+                show.to_lowercase(),
+            );
             show_display
-                .entry((category.clone(), key.clone()))
+                .entry((category.clone(), key.0.clone(), key.1.clone(), key.2.clone()))
                 .or_insert(show);
             series_by_cat
                 .entry(category)
@@ -306,19 +322,32 @@ fn finish_m3u_catalog(
     order: &[String],
     movie_by_cat: &BTreeMap<String, Vec<VodItem>>,
     series_by_cat: &SeriesBuckets,
-    show_display: &BTreeMap<(String, String), String>,
+    show_display: &BTreeMap<(String, String, String, String), String>,
 ) -> VodCatalog {
     let mut catalog = VodCatalog::default();
-    let mut seen_urls: BTreeMap<String, std::collections::HashSet<String>> = BTreeMap::new();
+    // Python PR #56: flat URLs dedupe per (account, playlist)
+    // within a category — the same movie address in two
+    // playlists is two bookmarkable items, not a duplicate.
+    let mut seen_urls: BTreeMap<(String, String, String), std::collections::HashSet<String>> =
+        BTreeMap::new();
     let add_flat = |catalog: &mut VodCatalog,
-                    seen: &mut BTreeMap<String, std::collections::HashSet<String>>,
+                    seen: &mut BTreeMap<(String, String, String), std::collections::HashSet<String>>,
                     category: &str,
                     item: VodItem| {
         let url = item
             .channel
             .as_ref()
             .map_or(String::new(), |c| c.url.clone());
-        let urls = seen.entry(category.to_string()).or_default();
+        let provider = item.provider_id.clone().unwrap_or_else(|| {
+            item.channel
+                .as_ref()
+                .and_then(|c| c.unknown_attributes.get("provider-id").cloned())
+                .unwrap_or_default()
+        });
+        let scope = item.source_id.clone().unwrap_or_default();
+        let urls = seen
+            .entry((category.to_string(), provider, scope))
+            .or_default();
         if !url.is_empty() && urls.contains(&url) {
             return;
         }
@@ -347,13 +376,22 @@ fn finish_m3u_catalog(
                         VodItem {
                             kind: VodKind::Series,
                             name: show_display
-                                .get(&(category.clone(), key.clone()))
+                                .get(&(
+                                    category.clone(),
+                                    key.0.clone(),
+                                    key.1.clone(),
+                                    key.2.clone(),
+                                ))
                                 .cloned()
-                                .unwrap_or_else(|| key.clone()),
+                                .unwrap_or_else(|| key.2.clone()),
                             group: category.clone(),
                             channel: None,
                             series_id: None,
-                            provider_id: None,
+                            provider_id: if key.0.is_empty() {
+                                None
+                            } else {
+                                Some(key.0.clone())
+                            },
                             // A folder's source is its episodes'
                             // source (one playlist per folder).
                             source_id: episodes
@@ -1188,6 +1226,47 @@ mod tests {
         assert!(worker2.is_current_episodes(token));
         worker2.invalidate();
         assert!(!worker2.is_current_episodes(token));
+    }
+
+    #[test]
+    fn m3u_series_folders_are_playlist_scoped() {
+        // Python test_m3u_series_folders_and_next_episode_are_
+        // playlist_scoped (PR #56): the same show in two
+        // playlists is two folders with their own episodes.
+        let rows = vec![
+            scoped_channel("Show S01E01", "Series", "http://x/a1", "pl-a", false),
+            scoped_channel("Show S01E02", "Series", "http://x/a2", "pl-a", false),
+            scoped_channel("Show S01E01", "Series", "http://x/b1", "pl-b", false),
+            scoped_channel("Show S01E02", "Series", "http://x/b2", "pl-b", false),
+        ];
+        let catalog = categorize_m3u_vod(&rows);
+        let folders: Vec<&VodItem> = catalog
+            .groups
+            .values()
+            .flatten()
+            .filter(|item| item.kind == VodKind::Series)
+            .collect();
+        assert_eq!(folders.len(), 2);
+        let scopes: Vec<Option<&str>> = folders
+            .iter()
+            .map(|folder| folder.source_id.as_deref())
+            .collect();
+        assert!(scopes.contains(&Some("pl-a")));
+        assert!(scopes.contains(&Some("pl-b")));
+        assert!(folders.iter().all(|folder| folder.episodes.len() == 2));
+    }
+
+    #[test]
+    fn identical_movie_urls_in_two_playlists_both_survive() {
+        // Python test_identical_movie_addresses_in_two_playlists_
+        // keep_independent_bookmarks (PR #56).
+        let rows = vec![
+            scoped_channel("Film", "Movies", "http://x/same", "pl-a", false),
+            scoped_channel("Film", "Movies", "http://x/same", "pl-b", false),
+        ];
+        let catalog = categorize_m3u_vod(&rows);
+        let items: Vec<&VodItem> = catalog.groups.values().flatten().collect();
+        assert_eq!(items.len(), 2);
     }
 
     #[test]

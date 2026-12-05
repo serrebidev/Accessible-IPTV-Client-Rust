@@ -192,6 +192,33 @@ pub fn category_path_parts(label: &str) -> Vec<String> {
     }
 }
 
+/// The tree path of one imported group as (node key, display
+/// text) parts (Python `category_path`, PR #56): when the first
+/// part reads exactly like a built-in node's label — the All
+/// Channels or Favorites label in the UI's language — that part
+/// takes its own node key and a " — {playlist}" display suffix,
+/// so the imported category never shares the built-in's tree
+/// node or its selection.
+#[must_use]
+pub fn group_tree_path(
+    group: &str,
+    all_label: &str,
+    favorites_label: &str,
+    playlist_word: &str,
+) -> Vec<(String, String)> {
+    let mut parts: Vec<(String, String)> = category_path_parts(group)
+        .into_iter()
+        .map(|part| (part.clone(), part))
+        .collect();
+    if let Some(first) = parts.first_mut() {
+        if first.1 == all_label || first.1 == favorites_label {
+            let name = first.1.clone();
+            *first = (format!("category:{name}"), format!("{name} — {playlist_word}"));
+        }
+    }
+    parts
+}
+
 /// A label's trailing " (digits)" count suffix, "" when absent
 /// (Python's `_COUNT_SUFFIX`).
 #[must_use]

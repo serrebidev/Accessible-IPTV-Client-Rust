@@ -1214,6 +1214,10 @@ fn chromecast_upkeep(session: &mut Option<ChromecastSession>) {
 pub enum CastJob {
     Discover,
     Play {
+        /// The caller's request token (Python PR #56): the
+        /// completion carries it back, and a completion for a
+        /// superseded request changes nothing.
+        request: u64,
         device: CastDevice,
         url: String,
         title: String,
@@ -1230,7 +1234,9 @@ pub enum CastJob {
 #[derive(Clone, Debug)]
 pub enum CastEvent {
     Devices(Vec<CastDevice>),
-    Played(Result<String, String>),
+    /// A play finished; the request token identifies which
+    /// play it answers (Python PR #56).
+    Played(u64, Result<String, String>),
     Stopped(String),
 }
 
@@ -1239,6 +1245,7 @@ pub enum CastEvent {
 pub struct CastWorker {
     jobs: std::sync::mpsc::Sender<CastJob>,
     events: std::sync::Mutex<std::sync::mpsc::Receiver<CastEvent>>,
+    next_request: std::sync::atomic::AtomicU64,
 }
 
 impl Default for CastWorker {
@@ -1274,6 +1281,7 @@ impl CastWorker {
                         CastEvent::Devices(devices)
                     }
                     CastJob::Play {
+                        request,
                         device,
                         url,
                         title,
@@ -1302,7 +1310,7 @@ impl CastWorker {
                                 chromecast_play(&mut cc_session, &device, &url, &title, &mime)
                             }
                         };
-                        CastEvent::Played(result)
+                        CastEvent::Played(request, result)
                     }
                     CastJob::Stop { device } => {
                         match device.kind {
@@ -1323,6 +1331,7 @@ impl CastWorker {
         Self {
             jobs: job_sender,
             events: std::sync::Mutex::new(event_receiver),
+            next_request: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -1330,16 +1339,32 @@ impl CastWorker {
         let _ = self.jobs.send(CastJob::Discover);
     }
 
-    /// Queue a cast. `mime` is the media type probed from the
-    /// original stream; pass it whenever `url` is a proxy URL, whose
-    /// opaque path cannot reveal the format.
-    pub fn play(&self, device: CastDevice, url: String, title: String, mime: Option<String>) {
+    /// Queue a cast and return its request token: the caller
+    /// keeps the token with its pending state and accepts only
+    /// the completion carrying the same token (Python PR #56 —
+    /// a superseded play's late completion, success or failure,
+    /// must not adopt or clear the newer cast). `mime` is the
+    /// media type probed from the original stream; pass it
+    /// whenever `url` is a proxy URL, whose opaque path cannot
+    /// reveal the format.
+    pub fn play(
+        &self,
+        device: CastDevice,
+        url: String,
+        title: String,
+        mime: Option<String>,
+    ) -> u64 {
+        let request = self
+            .next_request
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let _ = self.jobs.send(CastJob::Play {
+            request,
             device,
             url,
             title,
             mime,
         });
+        request
     }
 
     pub fn stop(&self, device: CastDevice) {
@@ -1359,6 +1384,31 @@ pub type HeaderPairs = BTreeMap<String, String>;
 #[cfg(test)]
 mod tests {
     use super::{is_sonos, CastDevice, CastKind};
+
+    #[test]
+    fn play_requests_carry_distinct_tokens() {
+        // Python PR #56 (test_old_cast_completion_cannot_
+        // disconnect_or_replace_the_new_channel): each play is
+        // its own request, so the app can tell a superseded
+        // completion from the current one.
+        let worker = CastWorker::new();
+        let device = CastDevice {
+            name: "TV".into(),
+            control_url: "http://127.0.0.1:9/".into(),
+            manufacturer: String::new(),
+            sink_mimes: Vec::new(),
+            kind: CastKind::Roku,
+        };
+        let first = worker.play(
+            device.clone(),
+            "http://x/1".into(),
+            "One".into(),
+            None,
+        );
+        let second = worker.play(device, "http://x/2".into(), "Two".into(), None);
+        assert_ne!(first, second);
+        assert!(second > first);
+    }
 
     #[test]
     fn sonos_detection_uses_manufacturer_or_name() {

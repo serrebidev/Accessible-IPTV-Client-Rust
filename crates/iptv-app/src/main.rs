@@ -6928,8 +6928,37 @@ fn show_items(items_box: ListBox, showing: &[VodItem]) {
 /// Fill the items list and select `selection` (Back restores the
 /// row the user opened, spec 0006).
 fn show_items_at(items_box: ListBox, showing: &[VodItem], selection: usize) {
-    let names: Vec<String> = showing.iter().map(|i| i.name.clone()).collect();
-    fill_items(items_box, &names, selection);
+    // Python PR #56 (_vod_show_items): rows whose name repeats
+    // in the list are told apart with the same label passes as
+    // the history lists — source first, then a Variant number —
+    // and a channel-backed row whose label differs from its
+    // name shows the label. (The history-alias pass has no VOD
+    // counterpart here; the window holds no favorites handle.)
+    let names: Vec<String> = showing
+        .iter()
+        .map(|item| {
+            item.channel
+                .as_ref()
+                .map_or_else(|| item.name.clone(), |channel| channel.name.clone())
+        })
+        .collect();
+    let sources: Vec<String> = showing
+        .iter()
+        .map(|item| {
+            item.source_label
+                .clone()
+                .or_else(|| item.source_id.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    let labels = iptv_core::favorites::label_passes(
+        &names,
+        &sources,
+        &std::collections::HashMap::new(),
+        &tr("from {source}"),
+        &tr("Variant {number}"),
+    );
+    fill_items(items_box, &labels, selection);
 }
 
 /// Fill the items list with search-result rows (title, type,
@@ -7116,6 +7145,9 @@ struct CastUi {
 struct ActiveCast {
     device: CastDevice,
     source_url: String,
+    /// The cast request token (Python PR #56): only the
+    /// completion for THIS request may adopt or clear it.
+    request: u64,
 }
 
 #[derive(Default)]
@@ -7258,16 +7290,17 @@ fn bind_cast_buttons(
                     None => clean_url,
                 }
             };
-            view.borrow_mut().pending_cast = Some(ActiveCast {
-                device: device.clone(),
-                source_url,
-            });
-            worker.play(
+            let request = worker.play(
                 device.clone(),
                 play_url,
                 channel.name.clone(),
                 Some(probed_mime),
             );
+            view.borrow_mut().pending_cast = Some(ActiveCast {
+                device: device.clone(),
+                source_url,
+                request,
+            });
             pending.set(true);
             assert!(timer.start(50, false));
             status.set_label(&trf(
@@ -7389,25 +7422,52 @@ fn poll_cast(wiring: &Wiring, status: Status) {
                 }
                 status.set_label("Cast device search finished.");
             }
-            CastEvent::Played(Ok(name)) => {
+            CastEvent::Played(request, Ok(name)) => {
                 // N20: the worker confirmed the cast — it is
                 // the live session the refusals consult.
+                // Python PR #56: only the CURRENT request's
+                // completion adopts the pending cast; a
+                // superseded play finishing late changes
+                // nothing.
                 let mut view = ui.view.borrow_mut();
-                if let Some(pending) = view.pending_cast.take() {
-                    if pending.device.name == name {
-                        view.active_cast = Some(pending);
+                let current = view
+                    .pending_cast
+                    .as_ref()
+                    .is_some_and(|pending| pending.request == request);
+                if current {
+                    if let Some(pending) = view.pending_cast.take() {
+                        if pending.device.name == name {
+                            view.active_cast = Some(pending);
+                        }
                     }
                 }
                 drop(view);
-                ui.status
-                    .set_label(&trf("Casting to {name}.", &[("name", &name)]));
-                status.set_label(&trf("Casting to {name}.", &[("name", &name)]));
+                if current {
+                    ui.status
+                        .set_label(&trf("Casting to {name}.", &[("name", &name)]));
+                    status.set_label(&trf("Casting to {name}.", &[("name", &name)]));
+                }
             }
-            CastEvent::Played(Err(error)) => {
-                ui.view.borrow_mut().pending_cast = None;
+            CastEvent::Played(request, Err(error)) => {
+                // Python PR #56: a superseded request's failure
+                // is logged, but it neither clears the newer
+                // pending cast nor reports over it.
+                let current = {
+                    let mut view = ui.view.borrow_mut();
+                    let current = view
+                        .pending_cast
+                        .as_ref()
+                        .is_some_and(|pending| pending.request == request);
+                    if current {
+                        view.pending_cast = None;
+                    }
+                    current
+                };
                 iptv_core::applog::error("cast", &format!("Casting failed: {error}"));
-                ui.status
-                    .set_label(&trf("Casting failed: {error}", &[("error", &error)]));
+                if current {
+                    ui.status
+                        .set_label(&trf("Casting failed: {error}", &[("error", &error)]));
+                }
             }
             CastEvent::Stopped(name) => {
                 let mut view = ui.view.borrow_mut();
@@ -31019,6 +31079,21 @@ fn branch_path_part(
     }
 }
 
+/// One imported group's tree path (Python PR #56): a group
+/// named like a built-in node gets its own node, labeled with
+/// a " — Playlist" suffix, in either view.
+fn group_path_parts(group: &str) -> Vec<CategoryPathPart> {
+    iptv_core::categories::group_tree_path(
+        group,
+        &tr("All Channels"),
+        &tr("Favorites"),
+        &tr("Playlist"),
+    )
+    .into_iter()
+    .map(|(key, text)| CategoryPathPart { key, text })
+    .collect()
+}
+
 /// Build the category tree's rows from the browser's current
 /// category list (N22): flat rows keep their settled labels, and
 /// the All-playlists branch leaves carry Python's counts
@@ -31042,11 +31117,8 @@ fn category_rows_display(
             },
             Category::PlaylistGroup(scope, group) => {
                 let mut path = vec![branch_path_part(scope, branch_labels)];
-                path.extend(
-                    iptv_core::categories::category_path_parts(group)
-                        .into_iter()
-                        .map(|part| category_path_part(&part)),
-                );
+                path.extend(group_path_parts(group));
+            
                 CategoryRow {
                     category: category.clone(),
                     label: format!("{group} ({})", browser.category_row_count(category)),
@@ -31056,10 +31128,7 @@ fn category_rows_display(
             Category::Group(name) => CategoryRow {
                 category: category.clone(),
                 label: category_display(category, favorite_count),
-                path: iptv_core::categories::category_path_parts(name)
-                    .into_iter()
-                    .map(|part| category_path_part(&part))
-                    .collect(),
+                path: group_path_parts(name),
             },
             _ => {
                 let label = category_display(category, favorite_count);
