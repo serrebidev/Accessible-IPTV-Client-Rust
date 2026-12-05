@@ -668,6 +668,11 @@ struct Wiring {
     /// playlist headers): merged with the user's own `epgs` by
     /// `effective_epg_sources` (audit E01).
     epg_extra_sources: Rc<RefCell<Vec<String>>>,
+    /// Provider-discovered guide URLs per account key (Python
+    /// PR #56): a successful refresh replaces the account's
+    /// guides, a failed one keeps them, and an account that is
+    /// no longer loaded loses them.
+    provider_epg_by_source: Rc<RefCell<std::collections::BTreeMap<String, Vec<String>>>>,
     /// The source list of the in-flight guide load, recorded on
     /// completion as the imported-sources hash (audit E03).
     epg_inflight_sources: Rc<RefCell<Vec<String>>>,
@@ -1555,6 +1560,7 @@ fn bind_browser(
         epg_deferred: Rc::new(std::cell::Cell::new(false)),
         epg_rows,
         epg_extra_sources: Rc::new(RefCell::new(Vec::new())),
+        provider_epg_by_source: Rc::new(RefCell::new(std::collections::BTreeMap::new())),
         epg_inflight_sources: Rc::new(RefCell::new(Vec::new())),
         epg_recheck: Rc::new(std::cell::Cell::new(false)),
         epg_import_notify: Rc::new(std::cell::Cell::new(false)),
@@ -2971,7 +2977,7 @@ fn poll_providers(wiring: &Wiring, controls: Controls, frame: Frame) {
         match event {
             ProviderEvent::Loaded {
                 channels,
-                epg_urls,
+                epg_guides,
                 failures,
             } => {
                 wiring.provider_pending.set(false);
@@ -2990,14 +2996,36 @@ fn poll_providers(wiring: &Wiring, controls: Controls, frame: Frame) {
                     ));
                     assert!(wiring.timer.start(50, false));
                 }
-                if !epg_urls.is_empty() {
+                // Python PR #56: guides are tracked per account —
+                // a successful refresh replaces the account's
+                // guides (an account that turned its guide off
+                // contributes none), a failed one keeps what it
+                // had, and an account absent from this load loses
+                // its guides with its channels.
+                let guides_changed = {
+                    let mut by_source = wiring.provider_epg_by_source.borrow_mut();
+                    let before = by_source.clone();
+                    by_source.retain(|key, _| {
+                        epg_guides.iter().any(|(loaded, _)| loaded == key)
+                    });
+                    for (key, outcome) in &epg_guides {
+                        if let Some(urls) = outcome {
+                            by_source.insert(key.clone(), urls.clone());
+                        }
+                    }
+                    *by_source != before
+                };
+                if guides_changed {
                     // Provider-discovered guides join the source
                     // list (audit E01); the load itself reads the
                     // merged effective list.
                     let mut extra = wiring.epg_extra_sources.borrow_mut();
-                    for url in epg_urls {
-                        if !extra.contains(&url) {
-                            extra.push(url);
+                    extra.clear();
+                    for urls in wiring.provider_epg_by_source.borrow().values() {
+                        for url in urls {
+                            if !extra.contains(url) {
+                                extra.push(url.clone());
+                            }
                         }
                     }
                     drop(extra);
@@ -7434,6 +7462,7 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         epg_deferred: Rc::clone(&wiring.epg_deferred),
         epg_rows: Rc::clone(&wiring.epg_rows),
         epg_extra_sources: Rc::clone(&wiring.epg_extra_sources),
+        provider_epg_by_source: Rc::clone(&wiring.provider_epg_by_source),
         epg_inflight_sources: Rc::clone(&wiring.epg_inflight_sources),
         epg_recheck: Rc::clone(&wiring.epg_recheck),
         epg_import_notify: Rc::clone(&wiring.epg_import_notify),
