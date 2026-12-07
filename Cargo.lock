@@ -996,7 +996,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 
 [[package]]
 name = "iptv-app"
-version = "0.4.57"
+version = "0.4.58"
 dependencies = [
  "chrono",
  "iptv-core",
@@ -1014,7 +1014,7 @@ dependencies = [
 
 [[package]]
 name = "iptv-core"
-version = "0.4.57"
+version = "0.4.58"
 dependencies = [
  "aes",
  "base64",
@@ -1028,6 +1028,7 @@ dependencies = [
  "hmac 0.13.0",
  "libc",
  "mdns-sd",
+ "num-bigint",
  "patois",
  "pbkdf2 0.13.0",
  "quick-xml",
@@ -1042,21 +1043,21 @@ dependencies = [
 
 [[package]]
 name = "iptv-sapi"
-version = "0.4.57"
+version = "0.4.58"
 dependencies = [
  "iptv-core",
 ]
 
 [[package]]
 name = "iptv-signer"
-version = "0.4.57"
+version = "0.4.58"
 dependencies = [
  "minisign",
 ]
 
 [[package]]
 name = "iptv-vlc"
-version = "0.4.57"
+version = "0.4.58"
 dependencies = [
  "iptv-core",
  "libloading 0.9.1",
@@ -1281,10 +1282,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "num-bigint"
+version = "0.4.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
+dependencies = [
+ "num-integer",
+ "num-traits",
+]
+
+[[package]]
 name = "num-conv"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "521739c6d2bac4aa25192232afe6841231376b2b26d4d9fae5ecf8ca5772e441"
+
+[[package]]
+name = "num-integer"
+version = "0.1.47"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
+dependencies = [
+ "num-traits",
+]
 
 [[package]]
 name = "num-traits"

@@ -70,6 +70,7 @@ pub mod planning_tools;
 pub mod playback;
 pub mod providers;
 pub mod proxy;
+pub mod raop;
 pub mod recording;
 pub mod recording_edits;
 pub mod recording_library;

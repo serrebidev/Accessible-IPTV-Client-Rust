@@ -1398,6 +1398,24 @@ consumer. Recorded divergences: the HLS relay is minimal next to
 Python's full relay ladder (no native-HLS sibling attempt),
 frozen-receiver recovery makes one attempt where Python retries
 indefinitely, and MPV observations feed speech only, not cue
-review. Still open after Slice B: Slice C — AirPlay/RAOP, tracked
-separately. Owner-heard NVDA acceptance and physical receivers
+review. Owner-heard NVDA acceptance and physical receivers
 remain separate evidence under ADR 0004, unchanged.
+
+Closed by Slice C (v0.4.58, validation
+0128-parity-216-slice-c.md): AirPlay/RAOP at exactly the scope
+Python ships — pyatv RAOP is audio-only, with no video path and
+no pairing flow, and the port matches it. RAOP discovery carries
+Python's TXT scan filter (pairing-requiring receivers are
+excluded before connecting, judged from the TXT record), the
+RTSP session runs ANNOUNCE/SETUP/RECORD with an RSA-wrapped AES
+key, encrypted RTP audio and TEARDOWN, and volume rides the live
+session's SET_PARAMETER as pyatv's audio.set_volume does;
+session-only volume is a recorded judgment call, not an
+omission. With Slice C the issue #216 implementation rollout is
+complete (Slices A, B and C: v0.4.56, v0.4.57, v0.4.58). Still
+standing, and not #216 implementation work: owner-heard NVDA
+acceptance (issue #86 lane, ADR 0004), physical receiver
+verification, and the Slice B recorded divergences (minimal HLS
+relay, one-attempt frozen-receiver recovery, speech-only MPV
+observations, cast_is_active refusal sites), carried as
+documented residuals for future field-driven work.
