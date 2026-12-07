@@ -649,6 +649,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     fn change(id: u64, name: &str, data: &str) -> String {
         format!(r#"{{"event":"property-change","id":{id},"name":"{name}","data":"{data}"}}"#)
     }
