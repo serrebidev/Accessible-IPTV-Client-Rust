@@ -19,7 +19,7 @@ This fixture is focused browse evidence, not the full parity gate of ticket 04.
 
 Every fixture in `python-channels.tsv`, `python-search.tsv`, and
 `python-outcomes.tsv` represents Python revision
-`a29ad9a3a48a41a09d8276e226e719e6d12bb07b` (v1.151.6, also recorded in each golden header).
+`64efe0f2a4b12855d00b63e7246f5bc87a1a44e6` (v1.152.14, also recorded in each golden header).
 `recovery.m3u` adds CR-only lines, duplicate keys, overwritten/dangling metadata,
 unbalanced quotes, duplicate names, a bare URL and Unicode search ranking.
 `empty.m3u` has only a header/comments. `invalid-utf8.m3u` exercises the Python
@@ -56,6 +56,9 @@ keyed only by tvg-id. No URL is fetched.
 Python reference's own `favorites.channel_key` (revision
 `9aa89e053225ef2c83c4f3659775a00723012ff7`, whose `favorites.py` is
 byte-identical to the current Python checkout) over the fixture channels
-plus an escaped-backslash name and an unkeyable entry. The Rust test
+plus an escaped-backslash name and an unkeyable entry. Re-verified at
+`64efe0f` (v1.152.14): PR #56 split `channel_key` into
+`legacy_channel_key` plus the Stalker portal identity; no fixture row
+is a Stalker row, so every golden key is unchanged. The Rust test
 `favorite_keys_match_pinned_python_goldens` compares `channel_key` output
 against every row, including the empty key.
