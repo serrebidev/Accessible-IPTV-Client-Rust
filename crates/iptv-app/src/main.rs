@@ -700,6 +700,15 @@ struct Wiring {
     search_status: Rc<RefCell<String>>,
     search_outcome: Arc<Mutex<Option<ScanOutcome>>>,
     search_pending: Rc<std::cell::Cell<bool>>,
+    /// A finished background settings export's outcome (the
+    /// destination path on success), drained by the
+    /// housekeeping tick; the export's crypto and file write
+    /// run on a worker thread (Python's `start_operation`
+    /// backup flow), never in the menu callback.
+    backup_export_outcome: Arc<Mutex<Option<Result<String, String>>>>,
+    /// An export is in flight; a second export request is
+    /// refused politely instead of racing the first.
+    backup_export_pending: Rc<std::cell::Cell<bool>>,
     search_last_scan: Rc<std::cell::Cell<f64>>,
     reminders: Rc<RefCell<Vec<Reminder>>>,
     provider_worker: Rc<ProviderWorker>,
@@ -1573,6 +1582,8 @@ fn bind_browser(
         search_status: Rc::new(RefCell::new(String::new())),
         search_outcome: Arc::new(Mutex::new(None)),
         search_pending: Rc::new(std::cell::Cell::new(false)),
+        backup_export_outcome: Arc::new(Mutex::new(None)),
+        backup_export_pending: Rc::new(std::cell::Cell::new(false)),
         // Python's first scan lands 30 s after startup
         // (`wx.CallLater(30000, ...)`); the 60 s tick picks it up.
         search_last_scan: Rc::new(std::cell::Cell::new(now_seconds() - 900.0 + 30.0)),
@@ -1811,6 +1822,7 @@ fn bind_housekeeping(frame: Frame, wiring: &Wiring) {
         // N16: a media-type probe whose selection has settled
         // for 1.5 s starts on this tick.
         poll_media_probe_schedule(&tick_wiring);
+        poll_backup_export(&tick_wiring, frame);
         // C3: keep the recording power snapshot fresh; the
         // manager thread polls it every 5 s on its own, so a
         // 1 s sync makes schedule changes, toggles and
@@ -7548,6 +7560,8 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         search_status: Rc::clone(&wiring.search_status),
         search_outcome: Arc::clone(&wiring.search_outcome),
         search_pending: Rc::clone(&wiring.search_pending),
+        backup_export_outcome: Arc::clone(&wiring.backup_export_outcome),
+        backup_export_pending: Rc::clone(&wiring.backup_export_pending),
         search_last_scan: Rc::clone(&wiring.search_last_scan),
         reminders: Rc::clone(&wiring.reminders),
         provider_worker: Rc::clone(&wiring.provider_worker),
@@ -10574,19 +10588,56 @@ fn menu_export_settings(wiring: &Wiring, frame: Frame, status: Status) {
     let Some(path) = dialog.get_path() else {
         return;
     };
-    let written = current_bundle(wiring)
-        .and_then(|bundle| {
-            iptv_core::settings_backup::export_bundle(&bundle, &password, now_seconds())
-        })
-        .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
-    match written {
-        Ok(()) => {
+    if wiring.backup_export_pending.get() {
+        status.set_label(&tr("A settings backup is already being saved."));
+        return;
+    }
+    // Snapshot the bundle on the GUI thread; the encryption and
+    // the file write run on a worker, and the housekeeping tick
+    // reports the outcome (Python's background backup export).
+    let bundle = match current_bundle(wiring) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            operation_failed_box(&frame, &error);
+            return;
+        }
+    };
+    wiring.backup_export_pending.set(true);
+    status.set_label(&tr("Saving encrypted backup\u{2026}"));
+    let outcome = Arc::clone(&wiring.backup_export_outcome);
+    std::thread::spawn(move || {
+        let result = iptv_core::settings_backup::export_bundle(&bundle, &password, now_seconds())
+            .and_then(|bytes| {
+                iptv_core::settings_backup::write_backup_file(std::path::Path::new(&path), &bytes)
+            })
+            .map(|()| path);
+        if let Ok(mut slot) = outcome.lock() {
+            *slot = Some(result);
+        }
+    });
+}
+
+/// Report a finished background settings export (housekeeping
+/// tick): the success box Python's completion callback shows,
+/// or the failure box. The frame is the dialog parent; focus
+/// was never moved by the export itself.
+fn poll_backup_export(wiring: &Wiring, frame: Frame) {
+    let outcome = wiring
+        .backup_export_outcome
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some(outcome) = outcome else {
+        return;
+    };
+    wiring.backup_export_pending.set(false);
+    match outcome {
+        Ok(_path) => {
             let text = tr("Encrypted backup saved, including recording schedules, reminders and saved searches.");
             let _ = MessageDialog::builder(&frame, &text, &tr("Settings Backup"))
                 .with_style(MessageDialogStyle::OK | MessageDialogStyle::IconInformation)
                 .build()
                 .show_modal_tracked();
-            status.set_label(&text);
         }
         Err(error) => operation_failed_box(&frame, &error),
     }
@@ -10697,8 +10748,12 @@ fn make_recovery_copy(wiring: &Wiring, frame: Frame, status: Status) -> Option<S
     };
     // The copy on disk must verify too — a write that cannot be
     // read back and decrypted blocks the import.
-    let on_disk =
-        std::fs::write(&recovery_path, &recovery).and_then(|()| std::fs::read(&recovery_path));
+    let on_disk = iptv_core::settings_backup::write_backup_file(
+        std::path::Path::new(&recovery_path),
+        &recovery,
+    )
+    .map_err(std::io::Error::other)
+    .and_then(|()| std::fs::read(&recovery_path));
     let config = serde_json::Value::Object(wiring.persist.config.borrow().raw().clone());
     let verified = on_disk.is_ok_and(|bytes| {
         iptv_core::settings_backup::import_bundle(&bytes, &recovery_password, now_seconds())

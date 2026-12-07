@@ -576,10 +576,7 @@ fn atomic_json(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| std::path::Path::new("."));
     std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let temporary = directory.join(format!("restore-{}-{nanos}.tmp", std::process::id()));
+    let temporary = directory.join(staging_name("restore"));
     let written = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -601,6 +598,55 @@ fn atomic_json(
                 &format!("Could not sync directory after committing the restore: {error}"),
             );
         }
+    }
+    Ok(())
+}
+
+/// Staging-file uniqueness within this process: the clock
+/// alone can repeat across threads started together, and a
+/// `create_new` staging file must never collide (the
+/// concurrent-export race again, one level down).
+static STAGING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn staging_name(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let seq = STAGING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{prefix}-{}-{nanos}-{seq}.tmp", std::process::id())
+}
+
+/// Write finished backup bytes to `path` the way Python's
+/// export does: a uniquely named, synced temp file in the same
+/// directory, renamed over the destination. Two exports racing
+/// one destination each stage their own temp file, so neither
+/// rename can fail because the other writer's staging vanished
+/// (the Python concurrent-export baseline, WinError 5), and the
+/// destination always ends as one complete export.
+///
+/// # Errors
+/// Returns the OS error text when the staging write or the
+/// rename fails.
+pub fn write_backup_file(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let temporary = directory.join(staging_name(".iptv-backup"));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.to_string());
     }
     Ok(())
 }
@@ -909,6 +955,52 @@ mod tests {
         assert_eq!(reminders.rows.len(), 1);
         assert!(targets.search_seen.exists());
         assert_eq!(apply_pending(&targets, now), Ok(false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn concurrent_exports_to_one_destination_all_land() {
+        // The Python baseline regression (settings_backup tests):
+        // two exports released to the same destination at once
+        // could fail one of them with WinError 5 even though the
+        // temp files were distinct. Here every writer stages its
+        // own temp file; all writes succeed and the destination
+        // ends as one complete, importable backup.
+        let now = 1_795_000_000.0;
+        let dir = std::env::temp_dir().join(format!(
+            "iptv-export-race-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let destination = dir.join("settings.aiptv");
+        let payloads: Vec<Vec<u8>> = (0..4)
+            .map(|index| {
+                let mut bundle = sample_bundle(now);
+                bundle["config"]["volume"] = serde_json::json!(index);
+                export_bundle(&bundle, "pw", now).unwrap()
+            })
+            .collect();
+        let handles: Vec<_> = payloads
+            .into_iter()
+            .map(|payload| {
+                let target = destination.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..3 {
+                        write_backup_file(&target, &payload).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let landed = std::fs::read(&destination).unwrap();
+        let restored = import_bundle(&landed, "pw", now).unwrap();
+        assert!(restored["config"]["volume"].as_i64().is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
