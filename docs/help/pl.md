@@ -488,3 +488,19 @@ Pomoc > O programie... pokazuje używaną wersję i linkuje obie. Przy zgłaszan
 Jeśli przeglądarka nie otworzy zgłoszenia, spróbuj ponownie lub skopiuj tytuł i opis przyciskiem „Kopiuj zgłoszenie”.
 
 Pomoc > Zgłoś problem prosi o jednowierszowy tytuł i opis tego, co zrobiłeś, co się stało i czego oczekiwałeś, a potem otwiera stronę problemów w przeglądarce z oboma tekstami i wersją programu. Zaloguj się tam i naciśnij Utwórz, aby wysłać; ostatni krok jest twój, bo strona wymaga twojego konta. Jeśli przeglądarka nie może otworzyć zgłoszenia, wybierz **Spróbuj ponownie** lub **Kopiuj zgłoszenie**, aby zachować tytuł i opis zamiast je stracić.
+
+## Narzędzia osobiste {#personal-tools}
+
+Na nazwanej liście ulubionych zaznacz niedostępny kanał i wybierz Przypisz ponownie niedostępny kanał. Wyszukaj kanał zastępczy i zatwierdź wybór. Pozycja na liście zostanie zachowana.
+
+Widok > Historia powiadomień przechowuje ostatnich 200 powiadomień dodanych do kolejki w bieżącej sesji. Wybierz wpis, aby przeczytać Szczegóły; Odśwież aktualizuje listę, a Kopiuj szczegóły kopiuje tekst. Rozpoznawalne dane logowania w adresach URL i odpowiednich wierszach są maskowane w historii i kopiowanym tekście. Nie gwarantuje to braku prywatnych danych w dowolnej wiadomości. Wyczyść historię wymaga potwierdzenia. Historia znika po zamknięciu aplikacji; istniejące pliki dziennika pozostają niezmienione.
+
+Zapisywanie przypomnień i historii wyszukiwania, szyfrowanie kopii oraz operacje na ich plikach działają w tle. Błąd zapisu zachowuje poprzednie dane. Wpisy z nieprawidłowym stanem są pomijane po zachowaniu oryginalnego pliku; jeśli to się nie uda, zmiany są blokowane. Indeks nagrań ma wspólny limit rozmiaru przy odczycie i zapisie; zbyt duży zamiennik nie nadpisuje starego indeksu.
+
+- Widok > Listy ulubionych zarządza maksymalnie 50 nazwanymi listami po 2000 kanałów, niezależnymi od dotychczasowych ulubionych. Wybierz kanał przed otwarciem okna, aby go dodać. Przenieś w górę/dół lub Ctrl+Up/Down zmienia kolejność. Brakujące kanały pozostają na liście, ale można je odtworzyć dopiero po odzyskaniu dostępności.
+
+## Zapisane wyszukiwania audycji {#saved-programme-searches}
+
+Pozostaw aplikację otwartą, aby działały zaplanowane nagrania, przypomnienia i powiadomienia zapisanych wyszukiwań. Przypomnienia i powiadomienia wyszukiwań nie wybudzają komputera. Nagrania mogą żądać wybudzenia w Windows po włączeniu opcji opisanej w Zaplanowanych nagraniach.
+
+- Widok > Zapisane wyszukiwania audycji przechowuje do 30 wyszukiwań tytułów lub opisów dla wszystkich kanałów, wybranego kanału lub kopii kanałów listy ulubionych. Po imporcie przewodnika i co 15 minut przeszukuje następne 14 dni. Do 500 wyników na wyszukiwanie; zawęź zbyt szerokie zapytania. Ustawienia ogłoszeń sterują nowymi wynikami. Z wyników można tworzyć przypomnienia lub nagrania.

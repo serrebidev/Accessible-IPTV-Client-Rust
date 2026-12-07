@@ -488,3 +488,19 @@ Aide > À propos… montre la version en cours d'exécution et lie les deux. Qua
 Si le navigateur ne s’ouvre pas, choisissez « Réessayer » ou « Copier le signalement » pour conserver le titre et la description.
 
 Aide > Signaler un problème demande un titre d’une ligne et une description de ce que vous avez fait, de ce qui s’est passé et de ce que vous attendiez, puis ouvre la page des problèmes dans votre navigateur avec les deux textes et la version du programme. Connectez-vous là et appuyez sur Créer pour l’envoyer ; la dernière étape est la vôtre, car la page a besoin de votre propre compte. Si le navigateur ne peut pas ouvrir le rapport, choisissez **Réessayer** ou **Copier le rapport** pour garder le titre et la description au lieu de les perdre.
+
+## Outils personnels {#personal-tools}
+
+Dans une liste de favoris nommée, sélectionnez une chaîne indisponible, puis Réassocier une chaîne indisponible. Recherchez sa remplaçante et confirmez votre choix. L’entrée conserve sa place dans la liste.
+
+Affichage > Historique des notifications conserve les 200 dernières notifications mises en file pendant la session actuelle. Sélectionnez une entrée pour lire Détails ; Actualiser recharge la liste et Copier les détails copie le texte. Les identifiants reconnaissables dans les URL et les lignes d’authentification sont masqués dans l’historique et le texte copié. Cela ne garantit pas l’absence de données privées dans tout message. Effacer l’historique demande confirmation. L’historique disparaît à la fermeture ; les fichiers journaux existants restent inchangés.
+
+L’écriture des rappels et de l’historique des recherches, le chiffrement des sauvegardes et leurs opérations sur fichiers s’effectuent en arrière-plan. Un échec d’écriture conserve les données précédentes. Les entrées dont l’état est invalide sont ignorées après conservation du fichier d’origine ; si celle-ci échoue, les modifications sont bloquées. L’index des enregistrements partage une limite de taille en lecture et en écriture ; un remplacement trop volumineux n’écrase pas l’ancien index.
+
+- Affichage > Listes de favoris gère jusqu'à 50 listes nommées de 2000 chaînes, séparées des favoris existants. Sélectionnez une chaîne avant d'ouvrir la fenêtre pour l'ajouter. Monter/Descendre ou Ctrl+Up/Down change l'ordre. Les chaînes absentes restent dans la liste mais ne peuvent être lues avant leur retour.
+
+## Recherches de programmes enregistrées {#saved-programme-searches}
+
+Gardez l’application ouverte pour les enregistrements programmés, rappels et alertes de recherches enregistrées. Les rappels et alertes de recherche ne réveillent pas l’ordinateur. Les enregistrements peuvent demander un minuteur de réveil sous Windows si l’option décrite dans Enregistrements programmés est activée.
+
+- Affichage > Recherches de programmes enregistrées conserve jusqu'à 30 recherches dans les titres ou descriptions, sur toutes les chaînes, la chaîne choisie ou un instantané d'une liste de favoris. Après les imports du guide et toutes les 15 minutes, les 14 prochains jours sont examinés. Limite : 500 résultats par recherche ; affinez si nécessaire. Les réglages d'annonce contrôlent les nouveaux résultats. Ceux-ci permettent de créer des rappels ou des enregistrements.

@@ -9305,7 +9305,8 @@ fn menu_item_topic(id: i32) -> Option<&'static str> {
         WHATS_ON_NOW | GUIDE_BY_TIME => "whats-on-now",
         CONTINUE_WATCHING => "continue-watching",
         ASSIGN_GUIDE => "epg",
-        SAVED_SEARCHES | FAVOURITE_LISTS => "personal-tools",
+        SAVED_SEARCHES => "saved-programme-searches",
+        FAVOURITE_LISTS => "personal-tools",
         VIEW_VOD | AUTO_NEXT_EPISODE => "video-on-demand",
         FAVORITE | GO_TO_FAVORITES | CTX_FAVORITE => "favorites",
         ACCOUNT_INFO => "account-info",
@@ -25458,9 +25459,9 @@ fn open_saved_searches_dialog(wiring: &Wiring, _frame: Frame, list: ListCtrl, st
     }
     layout.add_sizer(&buttons, 0, SizerFlag::Expand, 0);
     panel.set_sizer(layout, true);
-    bind_f1_help(&dialog, wiring, "personal-tools", status);
-    bind_f1_help(&rules_list, wiring, "personal-tools", status);
-    bind_f1_help(&matches_list, wiring, "personal-tools", status);
+    bind_f1_help(&dialog, wiring, "saved-programme-searches", status);
+    bind_f1_help(&rules_list, wiring, "saved-programme-searches", status);
+    bind_f1_help(&matches_list, wiring, "saved-programme-searches", status);
     let list_wiring = clone_wiring(wiring);
     rules_list.bind_internal(EventType::COMMAND_LISTBOX_SELECTED, move |_| {
         render_saved_searches(
@@ -25706,8 +25707,8 @@ fn edit_saved_rule(
     scope.set_selection(0);
     let ok = Button::builder(&panel).with_label("&OK").build();
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    bind_f1_help(&dialog, wiring, "personal-tools", status);
-    bind_f1_help(&search, wiring, "personal-tools", status);
+    bind_f1_help(&dialog, wiring, "saved-programme-searches", status);
+    bind_f1_help(&search, wiring, "saved-programme-searches", status);
     let layout = BoxSizer::builder(Orientation::Vertical).build();
     layout.add(&search_label, 0, SizerFlag::All, 8);
     layout.add(&search, 0, SizerFlag::Expand | SizerFlag::All, 8);

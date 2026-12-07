@@ -539,7 +539,7 @@ Lists of sources in the Playlist Manager and EPG Manager:
 - F2: rename.
 - Delete: delete.
 
-## Personal tools {#personal-tools}
+## Saved Programme Searches {#saved-programme-searches}
 
 Keep the application open for recording schedules, reminders and saved-search alerts. Reminders and search alerts do not wake a sleeping computer. Scheduled recordings can request a wake timer on Windows when the option described under Scheduled recordings is enabled.
 
