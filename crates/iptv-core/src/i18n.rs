@@ -56,20 +56,65 @@ fn two_letter(value: &str) -> Option<String> {
     }
 }
 
-/// Best-effort OS UI language (port of `detect_system_language`): the
-/// environment chain on POSIX. The Windows UI-language API the
-/// reference uses first is a later platform addition; the environment
-/// chain is what decides everywhere else.
-#[must_use]
-pub fn detect_system_language() -> String {
+/// The environment chain, in the reference's precedence order,
+/// over an arbitrary variable lookup (so tests can drive it).
+fn env_language_from(get: impl Fn(&str) -> Option<String>) -> Option<String> {
     for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(raw) = std::env::var(var) {
+        if let Some(raw) = get(var) {
             if let Some(code) = two_letter(&raw) {
-                return code;
+                return Some(code);
             }
         }
     }
-    "en".to_string()
+    None
+}
+
+/// The Windows UI language (port of `detect_system_language` step
+/// 1): `GetUserDefaultUILanguage` plus `GetLocaleInfoW` with
+/// `LOCALE_SNAME`, which yields the ISO name (e.g. "en-US")
+/// directly. An Explorer launch inherits no POSIX locale
+/// variables, so the environment chain alone would put a
+/// localized Windows desktop into English.
+#[cfg(windows)]
+#[allow(unsafe_code, non_snake_case)] // audited exception: see Cargo.toml lints note
+fn windows_ui_language() -> Option<String> {
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+        fn GetLocaleInfoW(locale: u32, lc_type: u32, buffer: *mut u16, size: i32) -> i32;
+    }
+    const LOCALE_SNAME: u32 = 0x5C;
+    // SAFETY: the call takes no arguments and returns a LANGID.
+    let lcid = u32::from(unsafe { GetUserDefaultUILanguage() });
+    let mut buffer = [0u16; 85];
+    // SAFETY: the buffer outlives the call, its length is passed
+    // with it, and the result is checked before any read.
+    let written = unsafe {
+        GetLocaleInfoW(
+            lcid,
+            LOCALE_SNAME,
+            buffer.as_mut_ptr(),
+            i32::try_from(buffer.len()).unwrap_or(0),
+        )
+    };
+    if written <= 1 {
+        return None;
+    }
+    let count = usize::try_from(written).ok()?.saturating_sub(1);
+    let name = String::from_utf16_lossy(&buffer[..count]);
+    two_letter(&name)
+}
+
+/// Best-effort OS UI language (port of `detect_system_language`):
+/// on Windows the native UI language first, then the environment
+/// chain everywhere as the fallback. Only Automatic detection
+/// uses this; an explicit stored choice never reaches it.
+#[must_use]
+pub fn detect_system_language() -> String {
+    #[cfg(windows)]
+    if let Some(code) = windows_ui_language() {
+        return code;
+    }
+    env_language_from(|var| std::env::var(var).ok()).unwrap_or_else(|| "en".to_string())
 }
 
 /// Map a stored preference to catalogue candidates, or `None` for
@@ -286,6 +331,48 @@ pub fn split_notes_window(text: &str, window: usize) -> (String, String) {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn env_chain_uses_the_reference_precedence() {
+        let lookup = |vars: &[(&str, &str)]| {
+            let map: std::collections::HashMap<&str, &str> = vars.iter().copied().collect();
+            env_language_from(|var| map.get(var).map(|value| (*value).to_string()))
+        };
+        assert_eq!(
+            lookup(&[
+                ("LANGUAGE", "de_DE.UTF-8"),
+                ("LC_ALL", "fr_FR"),
+                ("LANG", "es")
+            ])
+            .as_deref(),
+            Some("de")
+        );
+        assert_eq!(
+            lookup(&[("LC_ALL", "fr-FR"), ("LANG", "es_ES")]).as_deref(),
+            Some("fr")
+        );
+        assert_eq!(lookup(&[("LANG", "es_ES")]).as_deref(), Some("es"));
+        // A placeholder value is skipped, not accepted as a language.
+        assert_eq!(
+            lookup(&[("LANGUAGE", "C"), ("LANG", "hu_HU")]).as_deref(),
+            Some("hu")
+        );
+        assert_eq!(lookup(&[]), None);
+    }
+
+    #[test]
+    fn locale_names_normalize_to_two_letters() {
+        // The shapes GetLocaleInfoW(LOCALE_SNAME) returns, plus
+        // the POSIX forms the environment chain carries.
+        assert_eq!(two_letter("en-US").as_deref(), Some("en"));
+        assert_eq!(two_letter("de-DE").as_deref(), Some("de"));
+        assert_eq!(two_letter("pt-BR").as_deref(), Some("pt"));
+        assert_eq!(two_letter("zh-Hans-CN").as_deref(), Some("zh"));
+        assert_eq!(two_letter("en_US.UTF-8").as_deref(), Some("en"));
+        assert_eq!(two_letter(""), None);
+        assert_eq!(two_letter("C"), None);
+        assert_eq!(two_letter("POSIX"), None);
+    }
 
     #[test]
     fn interpolation_runs_after_lookup() {
