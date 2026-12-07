@@ -255,6 +255,38 @@ jobs:
           cp -a bundle/. "$stage/"
           diskutil image create from --volumeName "Accessible IPTV Client" --format UDZO "$stage" accessible-iptv-client.dmg
 
+      # Prove the packaged FFmpeg runs with no system FFmpeg
+      # reachable (issue #216): the copy at the resolver's bundled
+      # position is executed with a scrubbed PATH before upload.
+      - name: Verify bundled FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $stage = "accessible-iptv-client-$tag-${{ matrix.asset_suffix }}"
+          if (-not (Test-Path "$stage/ffmpeg.exe")) { throw "ffmpeg.exe missing from the package" }
+          $saved = $env:Path
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$stage/ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "bundled ffmpeg.exe did not run" }
+          $env:Path = $saved
+
+      - name: Verify bundled FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          stage="accessible-iptv-client-${tag}-${{ matrix.asset_suffix }}"
+          test -x "$stage/ffmpeg"
+          env -i "$stage/ffmpeg" -hide_banner -version | head -1
+
+      - name: Verify bundled FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          stage="accessible-iptv-client-${tag}-${{ matrix.asset_suffix }}"
+          test -x "$stage/ffmpeg"
+          env -i "$stage/ffmpeg" -hide_banner -version | head -1
+
       - name: Upload package
         uses: actions/upload-artifact@v7
         with:
