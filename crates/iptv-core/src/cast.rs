@@ -227,6 +227,7 @@ pub enum CastKind {
     Upnp,
     Roku,
     Chromecast,
+    Kodi,
 }
 
 fn tag_text(body: &str, tag: &str) -> Option<String> {
@@ -733,6 +734,125 @@ pub fn kodi_play(base: &str, url: &str, auth: (&str, &str)) -> Result<(), String
         auth,
     )?;
     Ok(())
+}
+
+/// Stop every active Kodi player (port of `kodi_stop`): the
+/// active players are asked first, then each is stopped. Like
+/// the reference, a failure anywhere is swallowed — stopping
+/// is best-effort cleanup, never a user-facing error.
+pub fn kodi_stop(base: &str, auth: (&str, &str)) {
+    let Ok(reply) = kodi_rpc(
+        base,
+        "Player.GetActivePlayers",
+        &serde_json::json!({}),
+        auth,
+    ) else {
+        return;
+    };
+    let Some(players) = reply.get("result").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for player in players {
+        let id = player
+            .get("playerid")
+            .cloned()
+            .unwrap_or(serde_json::json!(1));
+        let _ = kodi_rpc(
+            base,
+            "Player.Stop",
+            &serde_json::json!({"playerid": id}),
+            auth,
+        );
+    }
+}
+
+/// The mDNS service type Kodi advertises its JSON-RPC over
+/// (Python's `KODI_SERVICE`).
+pub const KODI_SERVICE: &str = "_xbmc-jsonrpc-h._tcp.local.";
+
+/// The port Kodi's web server listens on when the advertisement
+/// does not say (Python's `info.port or 8080`).
+pub const DEFAULT_KODI_PORT: u16 = 8080;
+
+/// The device record for one resolved Kodi service. The control
+/// URL is the JSON-RPC base URL (`http://host:port`) the RPC
+/// helpers dial, IPv6 hosts bracketed like the reference.
+#[must_use]
+pub fn kodi_device(name: String, host: &str, port: u16) -> CastDevice {
+    let netloc = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    CastDevice {
+        name,
+        control_url: format!("http://{netloc}:{port}"),
+        manufacturer: "Kodi".to_string(),
+        sink_mimes: Vec::new(),
+        kind: CastKind::Kodi,
+    }
+}
+
+/// Discover Kodi instances by browsing `_xbmc-jsonrpc-h._tcp`
+/// for the window (port of `kodi_discover`): the label is the
+/// service fullname's first label, the base is built from the
+/// resolved host and port, duplicates collapse on the base URL,
+/// and a same-name instance is disambiguated by host like the
+/// Chromecast scan.
+#[must_use]
+pub fn kodi_discover(timeout_seconds: u64) -> Vec<CastDevice> {
+    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        return Vec::new();
+    };
+    let Ok(receiver) = daemon.browse(KODI_SERVICE) else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+    let mut devices: Vec<CastDevice> = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
+                let addresses: Vec<String> = info
+                    .get_addresses()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                let Some(host) = pick_cast_host(&addresses) else {
+                    continue;
+                };
+                let port = if info.get_port() == 0 {
+                    DEFAULT_KODI_PORT
+                } else {
+                    info.get_port()
+                };
+                let mut name = info
+                    .get_fullname()
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                if name.is_empty() {
+                    name.clone_from(&host);
+                }
+                if devices.iter().any(|d| d.name == name) {
+                    name = format!("{name} ({host})");
+                }
+                let device = kodi_device(name, &host, port);
+                if !devices.iter().any(|d| d.control_url == device.control_url) {
+                    devices.push(device);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = daemon.stop_browse(KODI_SERVICE);
+    let _ = daemon.shutdown();
+    devices.sort_by(|a, b| a.name.cmp(&b.name).then(a.control_url.cmp(&b.control_url)));
+    devices
 }
 
 /// DIDL-Lite for a Sonos live stream (port of `sonos_didl`): tagged as
@@ -1278,6 +1398,7 @@ impl CastWorker {
                         let mut devices = chromecast_discover(4);
                         devices.extend(upnp_discover(4));
                         devices.extend(roku_discover(4));
+                        devices.extend(kodi_discover(4));
                         CastEvent::Devices(devices)
                     }
                     CastJob::Play {
@@ -1309,6 +1430,8 @@ impl CastWorker {
                                 let mime = effective_mime(mime.as_deref(), &url);
                                 chromecast_play(&mut cc_session, &device, &url, &title, &mime)
                             }
+                            CastKind::Kodi => kodi_play(&device.control_url, &url, ("", ""))
+                                .map(|()| device.name.clone()),
                         };
                         CastEvent::Played(request, result)
                     }
@@ -1319,6 +1442,7 @@ impl CastWorker {
                             CastKind::Chromecast => {
                                 chromecast_stop(&mut cc_session, &device);
                             }
+                            CastKind::Kodi => kodi_stop(&device.control_url, ("", "")),
                         }
                         CastEvent::Stopped(device.name.clone())
                     }
@@ -1588,4 +1712,88 @@ mod tests {
         assert!(headers.contains(&("X-Custom-Thing".to_string(), "1".to_string())));
         assert!(headers.contains(&("Referer".to_string(), "http://r/".to_string())));
     }
+    #[test]
+    fn kodi_device_records_carry_the_rpc_base() {
+        let device = kodi_device("Kodi".to_string(), "192.168.1.9", 8080);
+        assert_eq!(device.kind, CastKind::Kodi);
+        assert_eq!(device.control_url, "http://192.168.1.9:8080");
+        assert_eq!(device.manufacturer, "Kodi");
+        // IPv6 hosts are bracketed in the base URL, like the
+        // reference's netloc build.
+        let v6 = kodi_device("Kodi".to_string(), "fe80::5", DEFAULT_KODI_PORT);
+        assert_eq!(v6.control_url, "http://[fe80::5]:8080");
+    }
+
+    /// A one-shot loopback HTTP server for JSON-RPC tests: it
+    /// captures each request body and answers with the next
+    /// canned response body.
+    fn loopback_rpc_server(responses: Vec<String>) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).is_err() {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let head_text = String::from_utf8_lossy(&head).to_lowercase();
+                let length: usize = head_text
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|value| value.trim().parse().ok())
+                    .unwrap_or(0);
+                let mut body = vec![0_u8; length];
+                if stream.read_exact(&mut body).is_err() {
+                    return;
+                }
+                let _ = sender.send(String::from_utf8_lossy(&body).into_owned());
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response.len(),
+                    response
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), receiver)
+    }
+
+    #[test]
+    fn kodi_play_and_stop_talk_json_rpc() {
+        let (base, captured) = loopback_rpc_server(vec![
+            r#"{"jsonrpc":"2.0","id":1,"result":"OK"}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":1,"result":[{"playerid":3,"type":"video"}]}"#.to_string(),
+            r#"{"jsonrpc":"2.0","id":1,"result":"OK"}"#.to_string(),
+        ]);
+        kodi_play(&base, "http://provider/movie.mkv", ("", "")).expect("play");
+        let open = captured
+            .recv_timeout(Duration::from_secs(5))
+            .expect("open request");
+        assert!(open.contains(r#""method":"Player.Open""#), "{open}");
+        assert!(
+            open.contains(r#""file":"http://provider/movie.mkv""#),
+            "{open}"
+        );
+        kodi_stop(&base, ("", ""));
+        let query = captured
+            .recv_timeout(Duration::from_secs(5))
+            .expect("players request");
+        assert!(query.contains("Player.GetActivePlayers"), "{query}");
+        let stop = captured
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stop request");
+        assert!(stop.contains(r#""method":"Player.Stop""#), "{stop}");
+        assert!(stop.contains(r#""playerid":3"#), "{stop}");
+    }
+
 }
