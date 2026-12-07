@@ -85,6 +85,7 @@ pub mod shortcuts;
 pub mod sources;
 pub mod speech;
 pub mod storage_monitor;
+mod subtitle_entities;
 pub mod subtitles;
 pub mod timeshift;
 pub mod vod;
