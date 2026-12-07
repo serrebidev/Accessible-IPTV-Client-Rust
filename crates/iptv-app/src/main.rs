@@ -21645,7 +21645,17 @@ struct CwUi {
     pending_status: Option<String>,
     old_keys: Vec<String>,
     writer_rx: Option<std::sync::mpsc::Receiver<(String, Bookmarks, bool)>>,
+    /// Lazy resume resolution (issue #216): the gate drops
+    /// completions from superseded requests, and the receiver
+    /// carries `(index, result)` pairs — `Err` is a temporary
+    /// provider failure, never "missing".
+    resolve_gate: iptv_core::bookmarks::ResumeResolveGate,
+    resolve_rx: Option<CwResolveRx>,
 }
+
+/// One lazy-resolution completion: the gate token plus a
+/// result per row index.
+type CwResolveRx = std::sync::mpsc::Receiver<(u64, Vec<(usize, Result<Option<Channel>, String>)>)>;
 
 /// Build the dialog rows for one store. Video on Demand rows
 /// resolve by bookmark identity against the catalogue;
@@ -21659,33 +21669,15 @@ fn cw_build_rows(wiring: &Wiring, store_key: &str) -> Vec<CwRow> {
     } else {
         wiring.browser.borrow().all_channels()
     };
-    let (entries_json, directories, active) = if recording {
-        let config = config_value(wiring);
-        let primary = recordings_dir(&wiring.persist)
-            .to_string_lossy()
-            .into_owned();
-        let directories = iptv_core::recording_library::folders(&config, &primary);
-        let raw = wiring
-            .persist
-            .config
-            .borrow()
-            .value(store_key)
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        (raw, directories, library_active_paths(wiring))
-    } else {
-        (serde_json::Value::Null, Vec::new(), Vec::new())
-    };
+    // Recordings rows start unresolved: scanning the recording
+    // directories happens on the resolution thread (issue #216),
+    // never on the GUI thread while rows are built. `cw_refresh`
+    // spawns that resolution as soon as the rows exist.
     let mut rows: Vec<CwRow> = entries
         .iter()
         .map(|(key, entry)| {
             let channel = if recording {
-                iptv_core::recording_library::resolve_resume(
-                    key,
-                    &entries_json,
-                    &directories,
-                    &active,
-                )
+                None
             } else {
                 iptv_core::bookmarks::find_current(key, &channels)
             };
@@ -21739,6 +21731,193 @@ fn cw_refresh(
         ));
     }
     type_choice.enable(!ui.borrow().busy);
+    cw_spawn_row_resolution(wiring, ui, rows);
+}
+
+/// Spawn the lazy resolution for every row that needs one
+/// (issue #216): recordings rows resolve through the recording
+/// library on a thread (the directory scan), and VOD rows the
+/// loaded catalogue could not answer resolve through their
+/// stored Xtream locator on the same thread pattern. A new
+/// spawn supersedes any earlier one through the resolve gate.
+#[allow(clippy::too_many_lines)] // one spawn over both store kinds, as in Python
+fn cw_spawn_row_resolution(
+    wiring: &Wiring,
+    ui: &Rc<RefCell<CwUi>>,
+    rows: &Rc<RefCell<Vec<CwRow>>>,
+) {
+    let snapshot: Vec<CwRow> = rows.borrow().clone();
+    if snapshot.is_empty() {
+        return;
+    }
+    let recording = snapshot[0].recording;
+    let entries = wiring.persist.resume_entries_for(if recording {
+        "recording_playback_bookmarks"
+    } else {
+        "playback_bookmarks"
+    });
+    let targets: Vec<usize> = snapshot
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row.channel.is_none()
+                && (recording
+                    || entries
+                        .get(&row.key)
+                        .is_some_and(|entry| entry.locator.is_some()))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let token = ui.borrow_mut().resolve_gate.begin();
+    let (tx, rx) = std::sync::mpsc::channel();
+    ui.borrow_mut().resolve_rx = Some(rx);
+    if recording {
+        let config = config_value(wiring);
+        let primary = recordings_dir(&wiring.persist)
+            .to_string_lossy()
+            .into_owned();
+        let keys: Vec<(usize, String)> = targets
+            .iter()
+            .map(|&index| (index, snapshot[index].key.clone()))
+            .collect();
+        let active = library_active_paths(wiring);
+        std::thread::spawn(move || {
+            let directories = iptv_core::recording_library::folders(&config, &primary);
+            let raw = config
+                .get("recording_playback_bookmarks")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let results: Vec<(usize, Result<Option<Channel>, String>)> = keys
+                .iter()
+                .map(|(index, key)| {
+                    (
+                        *index,
+                        Ok(iptv_core::recording_library::resolve_resume(
+                            key,
+                            &raw,
+                            &directories,
+                            &active,
+                        )),
+                    )
+                })
+                .collect();
+            let _ = tx.send((token, results));
+        });
+    } else {
+        let accounts = vod_accounts(&wiring.persist);
+        let jobs: Vec<(usize, String, iptv_core::bookmarks::Bookmark)> = targets
+            .iter()
+            .filter_map(|&index| {
+                entries
+                    .get(&snapshot[index].key)
+                    .map(|entry| (index, snapshot[index].key.clone(), entry.clone()))
+            })
+            .collect();
+        std::thread::spawn(move || {
+            let clients: Vec<(String, iptv_core::providers::XtreamClient, String)> = accounts
+                .iter()
+                .filter_map(|account| match account {
+                    ProviderAccount::Xtream(cfg) => {
+                        let provider_id = account.provider_id()?;
+                        Some((
+                            provider_id,
+                            iptv_core::providers::XtreamClient::new(cfg.clone()),
+                            String::new(),
+                        ))
+                    }
+                    ProviderAccount::Stalker(_) => None,
+                })
+                .collect();
+            let refs: Vec<(&str, &iptv_core::providers::XtreamClient, &str)> = clients
+                .iter()
+                .map(|(id, client, label)| (id.as_str(), client, label.as_str()))
+                .collect();
+            let results: Vec<(usize, Result<Option<Channel>, String>)> = jobs
+                .iter()
+                .map(|(index, key, bookmark)| {
+                    let result = match iptv_core::bookmarks::resolve_locator(key, bookmark, &refs) {
+                        iptv_core::bookmarks::LocatorResolution::Found(channel) => {
+                            Ok(Some(channel))
+                        }
+                        iptv_core::bookmarks::LocatorResolution::TemporaryFailure(error) => {
+                            Err(error)
+                        }
+                        _ => Ok(None),
+                    };
+                    (*index, result)
+                })
+                .collect();
+            let _ = tx.send((token, results));
+        });
+    }
+}
+
+/// Apply a finished lazy resolution on the dialog timer:
+/// stale completions (superseded by a newer spawn) are
+/// dropped by the resolve gate.
+fn cw_poll_resolution(
+    ui: &Rc<RefCell<CwUi>>,
+    rows: &Rc<RefCell<Vec<CwRow>>>,
+    list: ListBox,
+    dstatus: Status,
+) {
+    let message = {
+        let mut guard = ui.borrow_mut();
+        match guard.resolve_rx.take() {
+            Some(rx) => match rx.try_recv() {
+                Ok(done) => Some(done),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    guard.resolve_rx = Some(rx);
+                    None
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            },
+            None => None,
+        }
+    };
+    let Some((token, results)) = message else {
+        return;
+    };
+    if !ui.borrow().resolve_gate.accept(token) {
+        return;
+    }
+    let mut first: Option<usize> = None;
+    let mut temporary = false;
+    {
+        let mut guard = rows.borrow_mut();
+        for (index, result) in results {
+            let Some(row) = guard.get_mut(index) else {
+                continue;
+            };
+            first.get_or_insert(index);
+            match result {
+                Ok(Some(channel)) => {
+                    if row.title.starts_with("Previously saved content") {
+                        row.title.clone_from(&channel.name);
+                    }
+                    row.channel = Some(channel);
+                    row.availability = "Available".to_string();
+                }
+                Ok(None) => {
+                    row.availability = "Unavailable or ambiguous".to_string();
+                }
+                Err(_) => {
+                    temporary = true;
+                    row.availability = "Provider unavailable — try again".to_string();
+                }
+            }
+        }
+    }
+    render_cw_rows(&rows.borrow(), list);
+    if let Some(index) = first {
+        list.set_selection(u32::try_from(index).unwrap_or(0), true);
+    }
+    if temporary {
+        dstatus.set_label("Provider unavailable — try again");
+    }
 }
 
 /// Save one store mutation through the async writer
@@ -23799,6 +23978,8 @@ fn open_continue_watching(wiring: &Wiring, status: Status) {
         pending_status: None,
         old_keys: Vec::new(),
         writer_rx: None,
+        resolve_gate: iptv_core::bookmarks::ResumeResolveGate::new(),
+        resolve_rx: None,
     }));
     let rows = Rc::new(RefCell::new(cw_build_rows(wiring, "playback_bookmarks")));
     render_cw_rows(&rows.borrow(), list);
@@ -23835,41 +24016,35 @@ fn open_continue_watching(wiring: &Wiring, status: Status) {
 /// dialog status, and keep the selection on the checked row.
 fn cw_check_availability(
     wiring: &Wiring,
+    ui: &Rc<RefCell<CwUi>>,
     rows: &Rc<RefCell<Vec<CwRow>>>,
     index: usize,
     list: ListBox,
     dstatus: Status,
 ) {
     dstatus.set_label("Checking saved content\u{2026}");
+    // Issue #216: recordings rows resolve on the resolution
+    // thread (directory scan), and a VOD row the catalogue
+    // cannot answer resolves through its stored locator there
+    // too. Only the in-memory catalogue check stays here.
+    let recording = rows.borrow().get(index).is_some_and(|row| row.recording);
+    if recording {
+        cw_spawn_row_resolution(wiring, ui, rows);
+        return;
+    }
     let mut guard = rows.borrow_mut();
     let Some(row) = guard.get_mut(index) else {
         return;
     };
-    // PR #36: recordings rows re-resolve through the library;
-    // Video on Demand rows against the current catalogue.
-    let resolved = if row.recording {
-        let config = config_value(wiring);
-        let primary = recordings_dir(&wiring.persist)
-            .to_string_lossy()
-            .into_owned();
-        let directories = iptv_core::recording_library::folders(&config, &primary);
-        let entries_json = wiring
-            .persist
-            .config
-            .borrow()
-            .value("recording_playback_bookmarks")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        iptv_core::recording_library::resolve_resume(
-            &row.key,
-            &entries_json,
-            &directories,
-            &library_active_paths(wiring),
-        )
-    } else {
+    let resolved = {
         let fresh = wiring.browser.borrow().all_channels();
         iptv_core::bookmarks::find_current(&row.key, &fresh)
     };
+    if resolved.is_none() {
+        drop(guard);
+        cw_spawn_row_resolution(wiring, ui, rows);
+        return;
+    }
     if let Some(channel) = resolved {
         if row.title.starts_with("Previously saved content") {
             row.title.clone_from(&channel.name);
@@ -23986,12 +24161,13 @@ fn wire_continue_watching(
     });
     let wiring_c = clone_wiring(wiring);
     let rows_c = Rc::clone(rows);
+    let ui_c = Rc::clone(ui);
     check.on_click(move |_| {
         let Some(index) = selected(list) else {
             dstatus.set_label("Choose a saved position to check first.");
             return;
         };
-        cw_check_availability(&wiring_c, &rows_c, index, list, dstatus);
+        cw_check_availability(&wiring_c, &ui_c, &rows_c, index, list, dstatus);
     });
     // PR #36: Remove and Clear All mutate the ACTIVE store
     // through the async writer; the rows refresh when the
@@ -24077,6 +24253,7 @@ fn wire_continue_watching(
     let ui_t = Rc::clone(ui);
     timer.on_tick(move |_| {
         cw_poll_writer(&wiring_t, &ui_t, &rows_t, list, dstatus, type_choice);
+        cw_poll_resolution(&ui_t, &rows_t, list, dstatus);
     });
     let _ = timer.start(100, false);
     let timer_close = Rc::clone(&timer);

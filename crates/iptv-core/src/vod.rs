@@ -651,6 +651,54 @@ pub fn xtream_series_episodes(
     Ok(episodes)
 }
 
+/// Fetch one provider's movie items, propagating provider
+/// errors (port of `xtream_movie_items`): a failed lookup is a
+/// temporary failure, never a confirmed-empty catalogue — the
+/// resume resolver depends on that distinction.
+///
+/// # Errors
+///
+/// Returns the provider error when the streams or categories
+/// request fails.
+pub fn xtream_movie_items(
+    client: &XtreamClient,
+    provider_id: &str,
+    source_label: &str,
+) -> Result<Vec<VodItem>, String> {
+    let streams = client.vod_streams(None)?;
+    let categories = category_map(&client.vod_categories()?);
+    let mut items = Vec::new();
+    if let Some(rows) = streams.as_array() {
+        for row in rows {
+            let Some(sid) = str_field(row, &["stream_id"]) else {
+                continue;
+            };
+            let name = str_field(row, &["name", "title"]).unwrap_or_else(|| sid.clone());
+            let ext = str_field(row, &["container_extension"]).unwrap_or_else(|| "mp4".to_string());
+            let group = row
+                .get("category_id")
+                .map(|v| match v {
+                    Value::String(s) => s.clone(),
+                    Value::Number(n) => n.to_string(),
+                    _ => String::new(),
+                })
+                .and_then(|id| categories.get(&id).cloned())
+                .unwrap_or_else(|| "Movies".to_string());
+            let url = client.vod_stream_url(&sid, &ext);
+            items.push(playable_item(
+                name,
+                group,
+                url,
+                Some(provider_id.to_string()),
+                Some(source_label.to_string()),
+                "movie",
+                &sid,
+            ));
+        }
+    }
+    Ok(items)
+}
+
 /// Merge catalogues, preserving group order (port of `merge_catalogs`).
 #[must_use]
 pub fn merge_catalogs(catalogs: Vec<VodCatalog>) -> VodCatalog {
