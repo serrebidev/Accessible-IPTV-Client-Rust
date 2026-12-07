@@ -20,6 +20,7 @@ getrandom.workspace = true
 patois = "0.3"
 rust_cast.workspace = true
 mdns-sd.workspace = true
+num-bigint.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
