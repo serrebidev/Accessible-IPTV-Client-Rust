@@ -62,6 +62,7 @@ pub mod instance;
 pub mod loading;
 pub mod media_navigation;
 pub mod media_type;
+pub mod mpv_ipc;
 pub mod named_bookmarks;
 pub mod navindex;
 pub mod notifications;
