@@ -721,8 +721,7 @@ struct Wiring {
     /// The postponed check was manual (its dialogs report
     /// "up to date" and errors when it finally runs).
     update_check_manual: Rc<std::cell::Cell<bool>>,
-    reminder_play_outcome:
-        Arc<Mutex<Option<(iptv_core::reminders::ReminderPlayStamp, Option<Channel>)>>>,
+    reminder_play_outcome: ReminderPlayOutcome,
     /// The newest reminder-play request number; dispatching a
     /// new one retires any in-flight resolution.
     reminder_play_seq: Rc<std::cell::Cell<u64>>,
@@ -886,6 +885,11 @@ type VlcLoadReply = std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>
 /// A subtitle file load's result slot (P09): (generation,
 /// parsed cues or the load error).
 type PendingSubtitles = std::sync::Arc<std::sync::Mutex<Option<(u64, Result<Vec<Cue>, String>)>>>;
+
+/// A reminder-play worker reply: the dispatch stamp and the
+/// channel it found, if any.
+type ReminderPlayOutcome =
+    Arc<Mutex<Option<(iptv_core::reminders::ReminderPlayStamp, Option<Channel>)>>>;
 
 /// An embedded-track listing worker's result slot (C6):
 /// (generation, tracks or the listing error).
@@ -7599,6 +7603,7 @@ struct GuideUi {
 
 /// Shallow-clone the wiring handles for menu handlers (every field
 /// is an Rc handle).
+#[allow(clippy::too_many_lines)] // a field-by-field clone of the whole wiring bag; it grows with every shared slot
 fn clone_wiring(wiring: &Wiring) -> Wiring {
     Wiring {
         persist: wiring.persist.clone(),
