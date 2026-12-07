@@ -4703,7 +4703,7 @@ fn run_media_probe(
     headers: &iptv_core::playback::StreamHeaders,
 ) {
     let mut cmd: Vec<String> = vec![
-        "ffmpeg".to_string(),
+        iptv_core::ffmpeg::ffmpeg_path(),
         "-hide_banner".to_string(),
         "-nostdin".to_string(),
         "-rw_timeout".to_string(),
@@ -5122,7 +5122,7 @@ fn parse_audio_stream_labels(report: &str) -> Vec<String> {
 fn probe_audio_labels(url: &str, headers: &iptv_core::playback::StreamHeaders) -> Vec<String> {
     let (clean_url, _) = iptv_core::playback::split_stream_modifiers(url);
     let mut cmd: Vec<String> = vec![
-        "ffmpeg".to_string(),
+        iptv_core::ffmpeg::ffmpeg_path(),
         "-hide_banner".to_string(),
         "-nostdin".to_string(),
         "-rw_timeout".to_string(),
@@ -5495,7 +5495,7 @@ fn prepare_recording(
     let (audio_track, audio_track_count) =
         recording_audio_choice(persist, channel, &input_url, &input_headers, witness);
     let cmd = recording::ffmpeg_command(
-        "ffmpeg",
+        &iptv_core::ffmpeg::ffmpeg_path(),
         &input_url,
         &out.to_string_lossy(),
         format,
@@ -5505,7 +5505,9 @@ fn prepare_recording(
             // N12: time-stamped log lines are what place each
             // problem in time in the recording's log summary;
             // probed once per ffmpeg path.
-            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime("ffmpeg"),
+            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime(
+                &iptv_core::ffmpeg::ffmpeg_path(),
+            ),
             audio_track,
             audio_track_count,
             copy_to_stdout: shared,
@@ -6106,7 +6108,7 @@ fn parse_ffmpeg_duration(report: &str) -> Option<f64> {
 /// The duration of the media in a finished capture file, when
 /// ffmpeg can read it back.
 fn media_duration_seconds(path: &std::path::Path) -> Option<f64> {
-    let output = iptv_core::hidden_command("ffmpeg")
+    let output = iptv_core::hidden_command(iptv_core::ffmpeg::ffmpeg_path())
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(std::process::Stdio::null())
@@ -18102,7 +18104,7 @@ fn prompt_read_embedded(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
     player.borrow_mut().pending_embedded_listing = Some(std::sync::Arc::clone(&slot));
     std::thread::spawn(move || {
         let result = iptv_core::recording_media::subtitle_tracks(
-            "ffmpeg",
+            &iptv_core::ffmpeg::ffmpeg_path(),
             std::path::Path::new(&path),
             &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
             &recording_id,
@@ -18274,7 +18276,7 @@ fn start_embedded_extraction(
     let path = path.to_string();
     std::thread::spawn(move || {
         let result = iptv_core::recording_media::embedded_cues(
-            "ffmpeg",
+            &iptv_core::ffmpeg::ffmpeg_path(),
             std::path::Path::new(&path),
             &track,
             &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
@@ -18677,7 +18679,7 @@ fn save_recording_excerpt(
         move || {
             let canceled = || work_cancel.load(std::sync::atomic::Ordering::Relaxed);
             iptv_core::recording_media::save_excerpt(
-                "ffmpeg",
+                &iptv_core::ffmpeg::ffmpeg_path(),
                 std::path::Path::new(&path),
                 &identity,
                 std::path::Path::new(&destination),
@@ -29546,7 +29548,7 @@ fn launch_staged_capture(
         witness,
     );
     let cmd = recording::ffmpeg_command(
-        "ffmpeg",
+        &iptv_core::ffmpeg::ffmpeg_path(),
         &staged.url,
         &part.to_string_lossy(),
         &format,
@@ -29557,7 +29559,9 @@ fn launch_staged_capture(
             )),
             force_format: recording::format_muxer(extension).map(str::to_string),
             show_stats: true,
-            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime("ffmpeg"),
+            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime(
+                &iptv_core::ffmpeg::ffmpeg_path(),
+            ),
             audio_track,
             audio_track_count,
             ..recording::FfmpegOptions::default()

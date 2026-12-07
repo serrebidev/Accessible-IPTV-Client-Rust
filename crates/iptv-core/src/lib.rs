@@ -53,6 +53,7 @@ pub mod episode_continuation;
 pub mod exit_guard;
 pub mod favorite_collections;
 pub mod favorites;
+pub mod ffmpeg;
 pub mod guide;
 pub mod guide_match;
 mod guide_match_data;

@@ -401,18 +401,19 @@ pub fn ingest_command(
     dest_base: &str,
     seconds: i64,
 ) -> Vec<String> {
-    let mut cmd: Vec<String> = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "warning",
-        "-nostdin",
-        "-rw_timeout",
-        "15000000",
-    ]
-    .iter()
-    .map(ToString::to_string)
-    .collect();
+    let mut cmd: Vec<String> = vec![iptv_core::ffmpeg::ffmpeg_path()];
+    cmd.extend(
+        [
+            "-hide_banner",
+            "-loglevel",
+            "warning",
+            "-nostdin",
+            "-rw_timeout",
+            "15000000",
+        ]
+        .iter()
+        .map(ToString::to_string),
+    );
     if source.starts_with("http://") || source.starts_with("https://") {
         for extra in [
             "-reconnect",
