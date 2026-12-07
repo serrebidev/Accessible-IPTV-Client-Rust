@@ -240,7 +240,7 @@ jobs:
           # which other distributions ship under other sonames: bundle
           # them in lib/ (tools/linux/bundle-deps.sh says what stays
           # with the host).
-          bash tools/linux/bundle-deps.sh "$stage" lib "$stage/libvlc.so.5" "$stage/libvlccore.so.9" "$stage/plugins"
+          bash tools/linux/bundle-deps.sh "$stage" lib "$stage/libvlc.so.5" "$stage/libvlccore.so.9" "$stage/plugins" "$stage/ffmpeg"
           # The copied Debian ffmpeg finds its libraries in the
           # bundled lib/ the same way the app finds libVLC.
           patchelf --set-rpath '$ORIGIN/lib' "$stage/ffmpeg"
