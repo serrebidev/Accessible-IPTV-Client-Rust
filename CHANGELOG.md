@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.58
+
+The AirPlay release from the v1.152.14 parity audit (issue #216, Slice C), completing the three-slice rollout. AirPlay receivers are now found and offered in the Cast list, and audio plays to them over RAOP: the same audio-only AirPlay the Python client provides through pyatv, with the same scan rule, so a receiver that requires pairing or a password is not listed, because neither client has a pairing flow. Playback runs the full RAOP session with encrypted audio, the receiver volume follows yours while a session is live, and stopping tears the session down cleanly. AirPlay takes its place in the existing Connect workflow alongside Chromecast, Kodi, Sonos, UPnP and Roku. As with the earlier slices, receiver evidence is from synthetic fixtures; trying it against your own AirPlay hardware is the remaining real-world check.
+
 ## 0.4.57
 
 The casting release from the v1.152.14 parity audit (issue #216, Slice B). Casting now has a Connect step: choose a receiver once, then pressing Enter on a channel sends it to that receiver, switching channels on the receiver instead of starting a second stream on the computer, and your local playback is only handed over once the receiver confirms it is playing. Kodi receivers are discovered and controlled, Sonos speakers are found natively with grouping and volume, and speakers receive the MP3 audio route automatically. What a cast offers a receiver is decided by a short probe of the stream itself rather than a guess from the address, so an address with no file extension is no longer mistaken for audio. Chromecast playback tries the stream directly, then through a relay, and a receiver whose picture freezes gets a recovery attempt instead of sitting silent. MPV playback gets its own private subtitle connection per launch, and subtitles are spoken during MPV playback the same way they are in the built-in player. AirPlay follows in the next slice.
