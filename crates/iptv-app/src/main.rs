@@ -7336,7 +7336,6 @@ fn route_play_to_cast(
     };
     let (clean_url, _) = iptv_core::playback::split_stream_modifiers(&channel.url);
     let headers = iptv_core::downloads::channel_headers(channel);
-    let probed_mime = iptv_core::cast::guess_mime(&clean_url);
     let source_url = clean_url.clone();
     let play_url = if headers.is_empty() {
         clean_url
@@ -7350,12 +7349,9 @@ fn route_play_to_cast(
             None => clean_url,
         }
     };
-    let request = shared.cast_worker.play(
-        device.clone(),
-        play_url,
-        channel.name.clone(),
-        Some(probed_mime),
-    );
+    let request = shared
+        .cast_worker
+        .play(device.clone(), play_url, channel.name.clone(), None);
     {
         let mut view = ui.view.borrow_mut();
         view.session.note_pending(
@@ -7433,11 +7429,10 @@ fn cast_window_play(
     };
     let (clean_url, _) = iptv_core::playback::split_stream_modifiers(&channel.url);
     let headers = iptv_core::downloads::channel_headers(&channel);
-    // The media type is probed from the original stream and
-    // travels independently of the playback URL (S04): the
-    // proxy URL below is an opaque `/s/<hash>` path that
-    // cannot reveal HLS/TS to the renderer.
-    let probed_mime = iptv_core::cast::guess_mime(&clean_url);
+    // The media type is probed from the original stream by the
+    // cast worker and travels independently of the playback URL
+    // (S04): the proxy URL below is an opaque `/s/<hash>` path
+    // that cannot reveal HLS/TS to the renderer.
     let source_url = clean_url.clone();
     let play_url = if headers.is_empty() {
         clean_url
@@ -7451,12 +7446,7 @@ fn cast_window_play(
             None => clean_url,
         }
     };
-    let request = worker.play(
-        device.clone(),
-        play_url,
-        channel.name.clone(),
-        Some(probed_mime),
-    );
+    let request = worker.play(device.clone(), play_url, channel.name.clone(), None);
     {
         let mut view = view.borrow_mut();
         view.session.note_pending(
@@ -7702,6 +7692,28 @@ fn poll_cast(wiring: &Wiring, status: Status) {
                 }
                 ui.status
                     .set_label(&trf("Stopped casting to {name}.", &[("name", &name)]));
+            }
+            CastEvent::RecoveryFailed(name, error) => {
+                // The receiver froze and its one recovery did
+                // not unfreeze it: the worker has ended the
+                // session, so the confirmed cast is cleared here
+                // and the failure is reported like any other cast
+                // failure. The receiver stays selected.
+                {
+                    let mut view = ui.view.borrow_mut();
+                    let selected = view
+                        .session
+                        .selected_device()
+                        .is_some_and(|device| device.name == name);
+                    if selected {
+                        view.session.stop_playback();
+                    }
+                }
+                refresh_cast_device_labels(ui.devices, &ui.view);
+                iptv_core::applog::error("cast", &format!("Casting failed: {error}"));
+                ui.status
+                    .set_label(&trf("Casting failed: {error}", &[("error", &error)]));
+                status.set_label(&trf("Casting failed: {error}", &[("error", &error)]));
             }
         }
     }

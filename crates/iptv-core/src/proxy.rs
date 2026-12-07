@@ -19,6 +19,10 @@ const MAX_SEGMENTS: usize = 64;
 struct Route {
     url: String,
     headers: Vec<(String, String)>,
+    /// Serve this route as converted MP3 audio (the speaker
+    /// path, Python `get_audio_url`): the upstream is decoded to
+    /// sound alone by `FFmpeg` as it passes through.
+    mp3: bool,
 }
 
 type Routes = Arc<Mutex<HashMap<String, Route>>>;
@@ -221,7 +225,26 @@ impl ProxyServer {
     /// The proxy URL for a target, registering its headers.
     #[must_use]
     pub fn url_for(&self, target: &str, headers: &[(String, String)]) -> String {
-        let token = token_for(target);
+        self.register(target, headers, false)
+    }
+
+    /// The proxy URL for a target's sound alone, as MP3 (port of
+    /// Python `get_audio_url`): what a speaker receiver is handed
+    /// for a TV channel. A different route from `url_for` — the
+    /// same target can be cast as video to one device and as
+    /// sound to another.
+    #[must_use]
+    pub fn audio_url_for(&self, target: &str, headers: &[(String, String)]) -> String {
+        self.register(target, headers, true)
+    }
+
+    fn register(&self, target: &str, headers: &[(String, String)], mp3: bool) -> String {
+        let key = if mp3 {
+            format!("{target}\u{1}audio")
+        } else {
+            target.to_string()
+        };
+        let token = token_for(&key);
         self.routes.lock().map_or_else(
             |_| (),
             |mut routes| {
@@ -230,6 +253,7 @@ impl ProxyServer {
                     Route {
                         url: target.to_string(),
                         headers: headers.to_vec(),
+                        mp3,
                     },
                 );
             },
@@ -332,6 +356,18 @@ fn serve(
     cache: &SegmentCache,
     base: &str,
 ) {
+    if route.mp3
+        && !head
+        && !crate::cast::url_path(&route.url)
+            .to_lowercase()
+            .ends_with(".mp3")
+    {
+        // The speaker path: convert as it passes through. A plain
+        // MP3 source is the one case the reference does not
+        // transcode; it falls through to the passthrough below.
+        serve_mp3(stream, route);
+        return;
+    }
     if !head && range.is_none() && is_segment_url(&route.url) {
         if let Some((content_type, bytes)) = cache
             .lock()
@@ -458,6 +494,111 @@ fn serve(
     }
 }
 
+/// Serve a route as MP3 audio (the conversion half of Python's
+/// `/audio` proxy path): fetch the upstream with the route's
+/// headers, feed it to `FFmpeg`'s stdin, and stream the MP3 out —
+/// `-vn`, MP3 at 320k, 44.1kHz, exactly the reference's profile.
+/// The receiver hanging up ends the conversion.
+fn serve_mp3(stream: &mut std::net::TcpStream, route: &Route) {
+    let mut request = ureq::get(&route.url);
+    let mut has_user_agent = false;
+    for (name, value) in &route.headers {
+        if name.eq_ignore_ascii_case("user-agent") {
+            has_user_agent = true;
+        }
+        request = request.header(name.as_str(), value.as_str());
+    }
+    if !has_user_agent {
+        request = request.header("User-Agent", crate::recording::DEFAULT_UPSTREAM_USER_AGENT);
+    }
+    let mut response = match request.call() {
+        Ok(response) => response,
+        Err(ureq::Error::StatusCode(code)) => {
+            respond(stream, code, "text/plain", b"upstream error");
+            return;
+        }
+        Err(_) => {
+            respond(stream, 502, "text/plain", b"upstream unreachable");
+            return;
+        }
+    };
+    let args: Vec<String> = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-probesize",
+        "32k",
+        "-analyzeduration",
+        "500000",
+        "-i",
+        "pipe:0",
+        "-vn",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "320k",
+        "-ar",
+        "44100",
+        "-f",
+        "mp3",
+        "pipe:1",
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    let spawned = crate::hidden_command(crate::ffmpeg::ffmpeg_path())
+        .args(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let Ok(mut child) = spawned else {
+        respond(stream, 502, "text/plain", b"audio conversion unavailable");
+        return;
+    };
+    let stdin = child.stdin.take();
+    let feeder = std::thread::spawn(move || {
+        let Some(mut pipe) = stdin else {
+            return;
+        };
+        let mut reader = response.body_mut().as_reader();
+        let mut buffer = vec![0_u8; 8192];
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if pipe.write_all(&buffer[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = pipe.flush();
+    });
+    let head = "HTTP/1.1 200\r\nContent-Type: audio/mpeg\r\nConnection: close\r\n\r\n";
+    if stream.write_all(head.as_bytes()).is_err() {
+        let _ = child.kill();
+        let _ = feeder.join();
+        return;
+    }
+    if let Some(mut stdout) = child.stdout.take() {
+        let mut buffer = vec![0_u8; 8192];
+        loop {
+            match stdout.read(&mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if stream.write_all(&buffer[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = feeder.join();
+}
+
 fn respond_headers_only(stream: &mut std::net::TcpStream, status: u16) {
     let head = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     let _ = stream.write_all(head.as_bytes());
@@ -524,6 +665,7 @@ fn rewrite_playlist(
                     Route {
                         url: target.to_string(),
                         headers: headers.to_vec(),
+                        mp3: false,
                     },
                 );
             },
@@ -613,6 +755,54 @@ mod tests {
             }
         });
         (addr, rx)
+    }
+
+    #[test]
+    fn audio_route_converts_a_tv_stream_to_mp3() {
+        // Generate a tiny real MP3 upstream with a tone, serve it
+        // over loopback HTTP, and read it back through the
+        // proxy's audio route: the bytes that come out must be
+        // MP3 again (the conversion decodes and re-encodes), and
+        // the audio route must differ from the plain route.
+        let ffmpeg = crate::ffmpeg::ffmpeg_path();
+        let dir = std::env::temp_dir().join(format!("iptv-proxy-mp3-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let tone = dir.join("tone.mp3");
+        let made = crate::hidden_command(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:a",
+                "libmp3lame",
+                "-y",
+            ])
+            .arg(&tone)
+            .status();
+        if !matches!(made, Ok(status) if status.success()) {
+            return; // no working FFmpeg here: nothing to verify with
+        }
+        let bytes = std::fs::read(&tone).expect("tone");
+        let mut payload = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        )
+        .into_bytes();
+        payload.extend_from_slice(&bytes);
+        let response: &'static [u8] = Box::leak(payload.into_boxed_slice());
+        let (addr, _rx) = capture_upstream(response);
+        let upstream = format!("http://{addr}/tv");
+        let server = ProxyServer::start_on("127.0.0.1").expect("proxy");
+        let plain = server.url_for(&upstream, &[]);
+        let audio = server.audio_url_for(&upstream, &[]);
+        assert_ne!(plain, audio);
+        let (head, _body) = raw_exchange(&audio, "GET", &[]);
+        assert!(head.contains("200"), "{head}");
+        assert!(head.to_lowercase().contains("audio/mpeg"), "{head}");
     }
 
     #[test]

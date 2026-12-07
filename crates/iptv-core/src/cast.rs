@@ -1534,6 +1534,601 @@ pub fn upnp_speaker_plan(device: &CastDevice, probed: &ProbedMedia) -> Option<Sp
 }
 
 // ---------------------------------------------------------------------------
+// Cast compatibility ladder and HLS relay (caster_engine.py's HlsRelay
+// decision half, casting.py's per-receiver branches)
+// ---------------------------------------------------------------------------
+
+/// The MIME every relay output carries.
+pub const HLS_MIME: &str = "application/vnd.apple.mpegurl";
+
+/// Video codecs a Cast receiver will not decode from a relay
+/// (Python's `bad_video` set in `_ffmpeg_cmd`).
+pub const BAD_VIDEO_CODECS: &[&str] = &[
+    "hevc",
+    "h265",
+    "av1",
+    "mpeg2video",
+    "mpeg4",
+    "vp9",
+    "vp8",
+    "theora",
+    "wmv1",
+    "wmv2",
+    "wmv3",
+    "vc1",
+    "msmpeg4v2",
+    "msmpeg4v3",
+    "mjpeg",
+];
+
+/// Audio codecs a receiver will not decode from a TS, or that
+/// MPEG-TS cannot carry at all (Python's `bad_audio` set).
+pub const BAD_AUDIO_CODECS: &[&str] = &[
+    "opus",
+    "vorbis",
+    "flac",
+    "alac",
+    "wmav1",
+    "wmav2",
+    "wmapro",
+    "pcm_s16le",
+    "pcm_s24le",
+    "dts",
+    "truehd",
+];
+
+/// How the relay treats the video: stream copy (remux) or a full
+/// re-encode to H.264 (transcode).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelayMode {
+    Remux,
+    Transcode,
+}
+
+/// The relay mode a probed stream needs: H.264 sources stay
+/// bit-exact; anything in the bad-video set is re-encoded.
+#[must_use]
+pub fn relay_mode(probed: &ProbedMedia) -> RelayMode {
+    match probed.video_codec.as_deref() {
+        Some(codec) if BAD_VIDEO_CODECS.contains(&codec) => RelayMode::Transcode,
+        _ => RelayMode::Remux,
+    }
+}
+
+/// Whether the relay must re-encode the audio to AAC.
+#[must_use]
+pub fn relay_audio_transcode(probed: &ProbedMedia) -> bool {
+    probed
+        .audio_codec
+        .as_deref()
+        .is_some_and(|codec| BAD_AUDIO_CODECS.contains(&codec))
+}
+
+/// One decided cast route, from a probe.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CastPlan {
+    /// Play the source URL as it is, with this MIME.
+    Direct { mime: String },
+    /// Serve the source through the HLS relay in this mode and
+    /// play the relay's playlist.
+    Relay { mode: RelayMode },
+    /// Convert the source to MP3 through the proxy and play that.
+    SpeakerMp3,
+}
+
+/// The Chromecast decision (port of `_play_chromecast`'s ladder):
+/// audio goes direct, an HLS source goes direct, raw TS goes
+/// through the relay (receivers reject it), and everything else
+/// goes direct — a refused non-live direct load earns one relay
+/// re-encode attempt at play time (see `play_on_device`).
+#[must_use]
+pub fn chromecast_plan(probed: &ProbedMedia) -> CastPlan {
+    if probed.is_audio_only() {
+        return CastPlan::Direct {
+            mime: probed.mime.clone(),
+        };
+    }
+    if probed.mime == "video/mp2t" {
+        return CastPlan::Relay {
+            mode: relay_mode(probed),
+        };
+    }
+    CastPlan::Direct {
+        mime: probed.mime.clone(),
+    }
+}
+
+/// The `UPnP` decision (port of `_play_upnp`): a speaker renderer
+/// gets sound alone, raw TS goes through the relay, and every
+/// other source goes direct with its probed type.
+#[must_use]
+pub fn upnp_plan(device: &CastDevice, probed: &ProbedMedia) -> CastPlan {
+    if let Some(SpeakerAudioPlan::Mp3Proxy) = upnp_speaker_plan(device, probed) {
+        return CastPlan::SpeakerMp3;
+    }
+    if probed.mime == "video/mp2t" {
+        return CastPlan::Relay {
+            mode: relay_mode(probed),
+        };
+    }
+    CastPlan::Direct {
+        mime: probed.mime.clone(),
+    }
+}
+
+/// The Roku decision (port of `_play_roku`): Roku Media Player
+/// has no MPEG-TS, so TS goes through the relay; everything else
+/// goes direct under Roku's own label for the probed type.
+#[must_use]
+pub fn roku_plan(probed: &ProbedMedia) -> CastPlan {
+    if probed.mime == "video/mp2t" {
+        return CastPlan::Relay {
+            mode: relay_mode(probed),
+        };
+    }
+    CastPlan::Direct {
+        mime: roku_mime_for_media(&probed.mime),
+    }
+}
+
+/// The Sonos decision (port of `_play_sonos`): a stream the probe
+/// proved is sound alone goes direct; anything else is a TV
+/// channel to a speaker, and goes as its sound.
+#[must_use]
+pub fn sonos_plan(probed: &ProbedMedia) -> CastPlan {
+    match speaker_audio_plan(probed) {
+        SpeakerAudioPlan::Direct => CastPlan::Direct {
+            mime: probed.mime.clone(),
+        },
+        SpeakerAudioPlan::Mp3Proxy => CastPlan::SpeakerMp3,
+    }
+}
+
+/// Whether an existing relay already serves this source in this
+/// mode — the reuse half of the one-upstream-connection rule: a
+/// relay is never doubled for a source it already reads.
+#[must_use]
+pub fn relay_reusable(
+    existing_source: Option<&str>,
+    existing_mode: Option<RelayMode>,
+    source: &str,
+    mode: RelayMode,
+) -> bool {
+    existing_source == Some(source) && existing_mode == Some(mode)
+}
+
+/// The `FFmpeg` argument list for one relay (the decision-relevant
+/// half of Python `HlsRelay._ffmpeg_cmd`): copy for a remux,
+/// H.264 for a transcode, AAC only when the audio needs it, and
+/// HLS out with the reference's segment shape.
+#[must_use]
+pub fn relay_ffmpeg_args(
+    ffmpeg: &str,
+    source: &str,
+    mode: RelayMode,
+    audio_transcode: bool,
+    playlist: &std::path::Path,
+) -> Vec<String> {
+    let mut args: Vec<String> = [ffmpeg, "-hide_banner", "-loglevel", "error"]
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    if source.to_lowercase().starts_with("http://") || source.to_lowercase().starts_with("https://")
+    {
+        // Playlist/raw HTTP sources only (the reference's rule):
+        // a drop makes FFmpeg exit and the relay restarts it.
+        args.extend(["-rw_timeout".to_string(), "5000000".to_string()]);
+    }
+    args.extend(
+        [
+            "-analyzeduration",
+            "1000000",
+            "-probesize",
+            "1000000",
+            "-fflags",
+            "+genpts",
+            "-i",
+            source,
+        ]
+        .iter()
+        .map(ToString::to_string),
+    );
+    let audio: &[&str] = if audio_transcode {
+        &["-c:a", "aac", "-b:a", "192k"]
+    } else {
+        &["-c:a", "copy"]
+    };
+    match mode {
+        RelayMode::Remux if !audio_transcode => {
+            args.extend(["-c".to_string(), "copy".to_string()]);
+        }
+        RelayMode::Remux => {
+            args.extend(["-c:v".to_string(), "copy".to_string()]);
+            args.extend(audio.iter().map(ToString::to_string));
+        }
+        RelayMode::Transcode => {
+            args.extend(
+                ["-c:v", "libx264", "-preset", "veryfast"]
+                    .iter()
+                    .map(ToString::to_string),
+            );
+            args.extend(audio.iter().map(ToString::to_string));
+        }
+    }
+    if mode == RelayMode::Remux {
+        // H.264 parameter sets in front of every keyframe, so any
+        // segment decodes on its own (the reference's rule).
+        args.extend(
+            ["-bsf:v", "dump_extra=freq=keyframe"]
+                .iter()
+                .map(ToString::to_string),
+        );
+    }
+    let segments = playlist.with_file_name("seg%05d.ts");
+    args.extend(
+        [
+            "-f",
+            "hls",
+            "-hls_time",
+            "2",
+            "-hls_list_size",
+            "6",
+            "-hls_flags",
+            "delete_segments+temp_file",
+            "-hls_segment_filename",
+            &segments.to_string_lossy(),
+            &playlist.to_string_lossy(),
+        ]
+        .iter()
+        .map(ToString::to_string),
+    );
+    args
+}
+
+/// A running HLS relay: one `FFmpeg` reading the source (the one
+/// upstream connection), a small file server handing the playlist
+/// and segments to the receiver. Dropping it kills the encoder
+/// and closes the connection. This is the minimal relay the
+/// ladder needs — stream copy for a remux, H.264 for a
+/// transcode — not the reference's full self-healing relay.
+pub struct HlsRelay {
+    source_url: String,
+    mode: RelayMode,
+    play_url: String,
+    dir: std::path::PathBuf,
+    child: Option<std::process::Child>,
+    stop_server: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    server: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HlsRelay {
+    /// The source this relay is reading.
+    #[must_use]
+    pub fn source_url(&self) -> &str {
+        &self.source_url
+    }
+
+    /// The mode this relay is running in.
+    #[must_use]
+    pub fn mode(&self) -> RelayMode {
+        self.mode
+    }
+
+    /// The playlist URL to hand the receiver.
+    #[must_use]
+    pub fn play_url(&self) -> &str {
+        &self.play_url
+    }
+
+    /// Start a relay for a source, waiting until its playlist
+    /// names a first segment.
+    ///
+    /// # Errors
+    /// Returns the failure text when `FFmpeg` cannot start, exits
+    /// early, or produces no playlist in time.
+    #[allow(clippy::too_many_lines)] // one startup path: spawn, serve, prime-wait
+    #[allow(clippy::case_sensitive_file_extension_comparisons)] // relay paths are generated lowercase
+    pub fn start(source_url: &str, mode: RelayMode, audio_transcode: bool) -> Result<Self, String> {
+        use std::io::{Read as _, Write as _};
+        let dir = std::env::temp_dir().join(format!(
+            "accessible-iptv-cast-relay-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis())
+        ));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Cast relay failed to start: {e}"))?;
+        let playlist = dir.join("index.m3u8");
+        let args = relay_ffmpeg_args(
+            &crate::ffmpeg::ffmpeg_path(),
+            source_url,
+            mode,
+            audio_transcode,
+            &playlist,
+        );
+        let mut child = crate::hidden_command(&args[0])
+            .args(&args[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Cast relay failed to start: {e}"))?;
+        let host = crate::proxy::advertised_host(crate::proxy::lan_ip());
+        let listener = std::net::TcpListener::bind((host.as_str(), 0))
+            .map_err(|e| format!("Cast relay failed to start: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("Cast relay failed to start: {e}"))?
+            .port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("Cast relay failed to start: {e}"))?;
+        let stop_server = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread_stop = std::sync::Arc::clone(&stop_server);
+        let thread_dir = dir.clone();
+        let server = std::thread::spawn(move || {
+            while !thread_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let mut request = [0_u8; 2048];
+                        let Ok(read) = stream.read(&mut request) else {
+                            continue;
+                        };
+                        let text = String::from_utf8_lossy(&request[..read]);
+                        let path = text
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("")
+                            .split('?')
+                            .next()
+                            .unwrap_or("");
+                        let (file, content_type) = if path.ends_with(".m3u8") {
+                            ("index.m3u8", HLS_MIME)
+                        } else if path.ends_with(".ts") {
+                            (path.rsplit('/').next().unwrap_or(""), "video/mp2t")
+                        } else {
+                            ("", "")
+                        };
+                        let body = if file.is_empty() {
+                            Vec::new()
+                        } else {
+                            std::fs::read(thread_dir.join(file)).unwrap_or_default()
+                        };
+                        if body.is_empty() {
+                            let _ = stream
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                        } else {
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(head.as_bytes());
+                            let _ = stream.write_all(&body);
+                        }
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(25)),
+                }
+            }
+        });
+        let play_url = format!("http://{host}:{port}/index.m3u8");
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&playlist) {
+                if text.contains("#EXTINF") {
+                    break;
+                }
+            }
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                let _ = child.kill();
+                stop_server.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = server.join();
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err("Cast relay encoder stopped before producing a playlist.".to_string());
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                stop_server.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = server.join();
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err("Cast relay did not produce a playlist in time.".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Ok(Self {
+            source_url: source_url.to_string(),
+            mode,
+            play_url,
+            dir,
+            child: Some(child),
+            stop_server,
+            server: Some(server),
+        })
+    }
+}
+
+impl Drop for HlsRelay {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        self.stop_server
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The proxy URL for a source's sound alone, starting the
+/// worker's proxy on first use.
+fn proxy_audio_url(
+    proxy: &mut Option<crate::proxy::ProxyServer>,
+    target: &str,
+) -> Result<String, String> {
+    if proxy.is_none() {
+        *proxy = Some(crate::proxy::ProxyServer::start()?);
+    }
+    let server = proxy.as_ref().expect("proxy just ensured");
+    Ok(server.audio_url_for(target, &[]))
+}
+
+/// The relay playlist URL for a source: an existing relay for
+/// the same source and mode is reused (never doubled); any other
+/// relay is dropped first, closing its upstream connection
+/// before the new one opens — the one-stream provider rule.
+fn relay_url(
+    relay: &mut Option<HlsRelay>,
+    source: &str,
+    mode: RelayMode,
+    probed: &ProbedMedia,
+) -> Result<String, String> {
+    let reusable = relay.as_ref().is_some_and(|existing| {
+        relay_reusable(
+            Some(existing.source_url()),
+            Some(existing.mode()),
+            source,
+            mode,
+        )
+    });
+    if reusable {
+        return Ok(relay
+            .as_ref()
+            .expect("relay checked above")
+            .play_url()
+            .to_string());
+    }
+    *relay = None;
+    let started = HlsRelay::start(source, mode, relay_audio_transcode(probed))?;
+    let url = started.play_url().to_string();
+    *relay = Some(started);
+    Ok(url)
+}
+
+// ---------------------------------------------------------------------------
+// Frozen-receiver watchdog (casting.py's `_recover_live_cast`)
+// ---------------------------------------------------------------------------
+
+/// How long a frozen receiver position counts as a stall before
+/// a recovery is attempted (Python's `CAST_STALL_TIMEOUT`).
+pub const CAST_STALL_TIMEOUT_MS: i64 = 20_000;
+
+/// How long to wait before a recovery may be attempted again —
+/// and how long a still-frozen receiver gets after its one
+/// recovery before the failure is reported (Python's
+/// `CAST_RECOVERY_INTERVAL`).
+pub const CAST_RECOVERY_INTERVAL_MS: i64 = 30_000;
+
+/// A receiver's reported playback state, in the watchdog's terms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiverState {
+    Playing,
+    Buffering,
+    Paused,
+    Idle,
+    Other,
+}
+
+/// The watchdog's verdict on one status report.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FrozenAction {
+    /// Playback is healthy (or not enough evidence yet).
+    None,
+    /// Re-issue the play at the frozen position, once.
+    Recover,
+    /// The one recovery did not unfreeze it: report the failure.
+    Fail,
+}
+
+/// Playback-progress tracking for one live cast (the state half
+/// of Python's `_recover_live_cast`, with the task's one-recovery
+/// rule): a position that does not advance across
+/// `CAST_STALL_TIMEOUT_MS` of fresh reports is frozen. A
+/// deliberate pause is left alone, and a position that advances
+/// again clears the slate — including a spent recovery.
+#[derive(Clone, Debug, Default)]
+pub struct CastProgressTracker {
+    last: Option<(i32, f64, i64)>,
+    recovery_attempted: bool,
+    next_recovery_at: i64,
+}
+
+impl CastProgressTracker {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget all progress (a new cast starts here).
+    pub fn reset(&mut self) {
+        self.last = None;
+        self.recovery_attempted = false;
+        self.next_recovery_at = 0;
+    }
+
+    /// Feed one receiver status report. `now_ms` is any monotonic
+    /// millisecond clock the caller keeps.
+    pub fn observe(
+        &mut self,
+        state: ReceiverState,
+        media_session_id: Option<i32>,
+        position_seconds: Option<f64>,
+        now_ms: i64,
+    ) -> FrozenAction {
+        match state {
+            ReceiverState::Paused | ReceiverState::Other => {
+                // A deliberate pause is left alone (the
+                // reference's rule); progress restarts from the
+                // next playing report.
+                self.last = None;
+                FrozenAction::None
+            }
+            ReceiverState::Idle => {
+                // The receiver ended the live load on its own.
+                self.last = None;
+                self.recovery_verdict(now_ms)
+            }
+            ReceiverState::Playing | ReceiverState::Buffering => {
+                let (Some(session), Some(position)) = (media_session_id, position_seconds) else {
+                    return FrozenAction::None;
+                };
+                match self.last {
+                    Some((last_session, last_position, _))
+                        if last_session == session && (last_position - position).abs() < 0.01 =>
+                    {
+                        let since = self.last.map_or(now_ms, |(_, _, at)| at);
+                        if now_ms - since < CAST_STALL_TIMEOUT_MS {
+                            FrozenAction::None
+                        } else {
+                            self.recovery_verdict(now_ms)
+                        }
+                    }
+                    _ => {
+                        self.last = Some((session, position, now_ms));
+                        self.recovery_attempted = false;
+                        self.next_recovery_at = 0;
+                        FrozenAction::None
+                    }
+                }
+            }
+        }
+    }
+
+    fn recovery_verdict(&mut self, now_ms: i64) -> FrozenAction {
+        if now_ms < self.next_recovery_at {
+            return FrozenAction::None;
+        }
+        if self.recovery_attempted {
+            return FrozenAction::Fail;
+        }
+        self.recovery_attempted = true;
+        self.next_recovery_at = now_ms + CAST_RECOVERY_INTERVAL_MS;
+        FrozenAction::Recover
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Stream proxy header normalization (stream_proxy.py)
 // ---------------------------------------------------------------------------
 
@@ -1782,6 +2377,12 @@ struct ChromecastSession {
     session_id: String,
     media_session_id: Option<i32>,
     last_upkeep: Instant,
+    /// The live load the frozen-receiver watchdog watches
+    /// (url, mime, title), set only for live casts.
+    live_load: Option<(String, String, String)>,
+    tracker: CastProgressTracker,
+    device_name: String,
+    born: Instant,
 }
 
 /// Connect to a Cast endpoint and launch the Default Media
@@ -1814,6 +2415,10 @@ fn chromecast_connect(device: &CastDevice) -> Result<ChromecastSession, String> 
         session_id: app.session_id,
         media_session_id: None,
         last_upkeep: Instant::now(),
+        live_load: None,
+        tracker: CastProgressTracker::new(),
+        device_name: device.name.clone(),
+        born: Instant::now(),
     })
 }
 
@@ -1880,6 +2485,7 @@ fn chromecast_play(
     url: &str,
     title: &str,
     mime: &str,
+    is_live: bool,
 ) -> Result<String, String> {
     if session
         .as_ref()
@@ -1916,7 +2522,19 @@ fn chromecast_play(
             Ok(status) => {
                 live.media_session_id = status.entries.first().map(|entry| entry.media_session_id);
                 match chromecast_await_playing(live, &device.name) {
-                    Ok(()) => return Ok(device.name.clone()),
+                    Ok(()) => {
+                        // A live cast is watched for a frozen
+                        // receiver from here on (Python's
+                        // `_live_load`); a buffered one is not.
+                        if is_live {
+                            live.live_load =
+                                Some((url.to_string(), mime.to_string(), title.to_string()));
+                            live.tracker.reset();
+                        } else {
+                            live.live_load = None;
+                        }
+                        return Ok(device.name.clone());
+                    }
                     Err(error) => {
                         if error.starts_with("Cast request failed") {
                             *session = None;
@@ -1963,23 +2581,63 @@ fn chromecast_stop(session: &mut Option<ChromecastSession>, device: &CastDevice)
     // Dropping the device closes the TLS stream.
 }
 
+/// Re-issue the live load on the same session (the watchdog's
+/// one recovery: Python reloads the same url/mime on the same
+/// receiver connection).
+///
+/// # Errors
+/// Returns the load or confirmation failure text.
+fn chromecast_reload(
+    live: &mut ChromecastSession,
+    url: &str,
+    mime: &str,
+    title: &str,
+) -> Result<(), String> {
+    let stream_type = if mime == HLS_MIME {
+        StreamType::Live
+    } else {
+        StreamType::Buffered
+    };
+    let media = Media {
+        content_id: url.to_string(),
+        stream_type,
+        content_type: mime.to_string(),
+        metadata: Some(Metadata::Generic(GenericMediaMetadata {
+            title: Some(title.to_string()),
+            subtitle: None,
+            images: Vec::new(),
+            release_date: None,
+        })),
+        duration: None,
+    };
+    let name = live.device_name.clone();
+    live.device
+        .media
+        .load(live.transport_id.as_str(), live.session_id.as_str(), &media)
+        .map_err(|e| format!("Cast request failed: {e}"))?;
+    chromecast_await_playing(live, &name)
+}
+
 /// Session upkeep between jobs (heartbeat): ping on a slow
 /// cadence and answer the device's pings with pongs, exactly
 /// the crate's documented receive pattern. Every receive here
 /// is answered promptly in practice — our own ping guarantees
 /// a pong is in flight — and a dead connection simply ends the
-/// drain.
-fn chromecast_upkeep(session: &mut Option<ChromecastSession>) {
-    let Some(live) = session.as_mut() else {
-        return;
-    };
+/// drain. A live session also feeds the frozen-receiver
+/// watchdog: each upkeep asks the receiver for a fresh status
+/// (the `get_status` reply is itself the fresh report the
+/// reference waits for), and the tracker decides. A recovery
+/// reloads the load once; a receiver still frozen after it
+/// ends the session and reports through `CastEvent::RecoveryFailed`.
+fn chromecast_upkeep(session: &mut Option<ChromecastSession>) -> Option<CastEvent> {
+    let live = session.as_mut()?;
     if live.last_upkeep.elapsed() < Duration::from_secs(4) {
-        return;
+        return None;
     }
     live.last_upkeep = Instant::now();
     if live.device.heartbeat.ping().is_err() {
         *session = None;
-        return;
+        return None;
     }
     for _ in 0..4 {
         match live.device.receive() {
@@ -1990,6 +2648,162 @@ fn chromecast_upkeep(session: &mut Option<ChromecastSession>) {
             Err(_) => break,
         }
     }
+    let (url, mime, title) = live.live_load.clone()?;
+    let status = live
+        .device
+        .media
+        .get_status(live.transport_id.as_str(), None)
+        .ok()?;
+    let entry = status.entries.first()?;
+    let state = match entry.player_state {
+        rust_cast::channels::media::PlayerState::Playing => ReceiverState::Playing,
+        rust_cast::channels::media::PlayerState::Buffering => ReceiverState::Buffering,
+        rust_cast::channels::media::PlayerState::Paused => ReceiverState::Paused,
+        rust_cast::channels::media::PlayerState::Idle => ReceiverState::Idle,
+    };
+    let now_ms = i64::try_from(live.born.elapsed().as_millis()).unwrap_or(i64::MAX);
+    match live.tracker.observe(
+        state,
+        Some(entry.media_session_id),
+        entry.current_time.map(f64::from),
+        now_ms,
+    ) {
+        FrozenAction::None => None,
+        FrozenAction::Recover => {
+            let _ = chromecast_reload(live, &url, &mime, &title);
+            None
+        }
+        FrozenAction::Fail => {
+            let name = live.device_name.clone();
+            *session = None;
+            Some(CastEvent::RecoveryFailed(
+                name,
+                "The receiver stopped playing the live stream and did not recover.".to_string(),
+            ))
+        }
+    }
+}
+
+/// Run one play job against a device (the worker's dispatch,
+/// Python's per-kind branches in `CastingManager.play`): probe
+/// the source (bounded), run the codec probe when the source is
+/// a relay candidate — sequentially, never beside the media
+/// probe, which is the one-stream provider rule — decide the
+/// plan from the probe, and execute it.
+fn play_on_device(
+    session: &mut Option<ChromecastSession>,
+    proxy: &mut Option<crate::proxy::ProxyServer>,
+    relay: &mut Option<HlsRelay>,
+    device: &CastDevice,
+    url: &str,
+    title: &str,
+    mime_hint: Option<&str>,
+) -> Result<String, String> {
+    let mut probed = probe_media(url);
+    if let Some(hint) = mime_hint.filter(|hint| !hint.is_empty()) {
+        // A caller-supplied type replaces the URL guess the probe
+        // starts from, never a measured type.
+        if probed.is_audio.is_none() && probed.mime == guess_mime(url) {
+            probed.mime = hint.to_string();
+        }
+    }
+    if probed.mime == "video/mp2t" {
+        let (video, audio) = probe_codecs(url);
+        probed.video_codec = video;
+        probed.audio_codec = audio;
+    }
+    let name = device.name.clone();
+    let played: Result<(), String> = match device.kind {
+        CastKind::Sonos => match sonos_plan(&probed) {
+            CastPlan::Direct { mime } => sonos_play(device, url, title, &mime),
+            CastPlan::SpeakerMp3 => proxy_audio_url(proxy, url)
+                .and_then(|audio| sonos_play(device, &audio, title, "audio/mpeg")),
+            CastPlan::Relay { .. } => sonos_play(device, url, title, &probed.mime),
+        },
+        CastKind::Upnp if is_sonos(device) => match sonos_plan(&probed) {
+            // A Sonos the UPnP scan shaped (pre-native-discovery
+            // lists): Sonos DIDL over the UPnP transport.
+            CastPlan::Direct { mime } => {
+                upnp_play_with_didl(&device.control_url, url, &sonos_didl(title, url, &mime))
+            }
+            CastPlan::SpeakerMp3 => proxy_audio_url(proxy, url).and_then(|audio| {
+                upnp_play_with_didl(
+                    &device.control_url,
+                    &audio,
+                    &sonos_didl(title, &audio, "audio/mpeg"),
+                )
+            }),
+            CastPlan::Relay { .. } => upnp_play(&device.control_url, url, title, &probed.mime),
+        },
+        CastKind::Upnp => match upnp_plan(device, &probed) {
+            CastPlan::Direct { mime } => upnp_play(&device.control_url, url, title, &mime),
+            CastPlan::SpeakerMp3 => proxy_audio_url(proxy, url).and_then(|audio| {
+                let didl = upnp_didl(
+                    &audio,
+                    title,
+                    "audio/mpeg",
+                    "object.item.audioItem.musicTrack",
+                );
+                upnp_play_with_didl(&device.control_url, &audio, &didl)
+            }),
+            CastPlan::Relay { mode } => {
+                relay_url(relay, url, mode, &probed).and_then(|relay_play| {
+                    upnp_play(&device.control_url, &relay_play, title, HLS_MIME)
+                })
+            }
+        },
+        CastKind::Roku => match roku_plan(&probed) {
+            CastPlan::Direct { mime } => roku_play(&device.control_url, url, &mime, title),
+            CastPlan::Relay { mode } => {
+                relay_url(relay, url, mode, &probed).and_then(|relay_play| {
+                    roku_play(&device.control_url, &relay_play, HLS_MIME, title)
+                })
+            }
+            CastPlan::SpeakerMp3 => roku_play(&device.control_url, url, &probed.mime, title),
+        },
+        CastKind::Chromecast => {
+            let plan = chromecast_plan(&probed);
+            let direct = match &plan {
+                CastPlan::Direct { mime } => {
+                    chromecast_play(session, device, url, title, mime, probed.is_live)
+                }
+                CastPlan::Relay { mode } => {
+                    relay_url(relay, url, *mode, &probed).and_then(|relay_play| {
+                        chromecast_play(
+                            session,
+                            device,
+                            &relay_play,
+                            title,
+                            HLS_MIME,
+                            probed.is_live,
+                        )
+                    })
+                }
+                CastPlan::SpeakerMp3 => Err("This receiver cannot play audio alone.".to_string()),
+            };
+            // Python's last fallback: a non-live direct load the
+            // receiver refuses earns one relay re-encode attempt
+            // (a container or codec this receiver cannot play).
+            let settled = match direct {
+                Err(error)
+                    if matches!(plan, CastPlan::Direct { .. })
+                        && !probed.is_live
+                        && !error.starts_with("Cast request failed") =>
+                {
+                    match relay_url(relay, url, RelayMode::Transcode, &probed) {
+                        Ok(relay_play) => {
+                            chromecast_play(session, device, &relay_play, title, HLS_MIME, false)
+                        }
+                        Err(_) => Err(error),
+                    }
+                }
+                other => other,
+            };
+            return settled;
+        }
+        CastKind::Kodi => kodi_play(&device.control_url, url, ("", "")),
+    };
+    played.map(|()| name)
 }
 
 // ---------------------------------------------------------------------------
@@ -2020,6 +2834,11 @@ pub enum CastJob {
 #[derive(Clone, Debug)]
 pub enum CastEvent {
     Devices(Vec<CastDevice>),
+    /// A live cast froze on the receiver and its one recovery
+    /// did not unfreeze it: the session is over, and this is the
+    /// normal cast error path's report of it (device name,
+    /// failure text).
+    RecoveryFailed(String, String),
     /// A play finished; the request token identifies which
     /// play it answers (Python PR #56).
     Played(u64, Result<String, String>),
@@ -2222,11 +3041,20 @@ impl CastWorker {
             // The Chromecast session lives here and only here:
             // its device handle is confined to this thread.
             let mut cc_session: Option<ChromecastSession> = None;
+            // The worker's own stream proxy (speaker MP3 routes)
+            // and the single active relay: one upstream
+            // connection at a time, by construction.
+            let mut proxy: Option<crate::proxy::ProxyServer> = None;
+            let mut relay: Option<HlsRelay> = None;
             loop {
                 let job = match job_receiver.recv_timeout(Duration::from_millis(200)) {
                     Ok(job) => job,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                        chromecast_upkeep(&mut cc_session);
+                        if let Some(event) = chromecast_upkeep(&mut cc_session) {
+                            if event_sender.send(event).is_err() {
+                                break;
+                            }
+                        }
                         continue;
                     }
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
@@ -2255,39 +3083,21 @@ impl CastWorker {
                         title,
                         mime,
                     } => {
-                        let result = match device.kind {
-                            CastKind::Upnp => {
-                                let mime = effective_mime(mime.as_deref(), &url);
-                                let played = if is_sonos(&device) {
-                                    let didl = sonos_didl(&title, &url, &mime);
-                                    upnp_play_with_didl(&device.control_url, &url, &didl)
-                                } else {
-                                    upnp_play(&device.control_url, &url, &title, &mime)
-                                };
-                                played.map(|()| device.name.clone())
-                            }
-                            CastKind::Roku => {
-                                let mime = mime
-                                    .as_deref()
-                                    .map_or_else(|| roku_mime(&url), roku_mime_for_media);
-                                roku_play(&device.control_url, &url, &mime, &title)
-                                    .map(|()| device.name.clone())
-                            }
-                            CastKind::Chromecast => {
-                                let mime = effective_mime(mime.as_deref(), &url);
-                                chromecast_play(&mut cc_session, &device, &url, &title, &mime)
-                            }
-                            CastKind::Kodi => kodi_play(&device.control_url, &url, ("", ""))
-                                .map(|()| device.name.clone()),
-                            CastKind::Sonos => {
-                                let mime = effective_mime(mime.as_deref(), &url);
-                                sonos_play(&device, &url, &title, &mime)
-                                    .map(|()| device.name.clone())
-                            }
-                        };
+                        let result = play_on_device(
+                            &mut cc_session,
+                            &mut proxy,
+                            &mut relay,
+                            &device,
+                            &url,
+                            &title,
+                            mime.as_deref(),
+                        );
                         CastEvent::Played(request, result)
                     }
                     CastJob::Stop { device } => {
+                        // Python drops the cast's relay on stop:
+                        // its upstream connection closes with it.
+                        relay = None;
                         match device.kind {
                             CastKind::Upnp => upnp_stop(&device.control_url),
                             CastKind::Roku => roku_stop(&device.control_url),
@@ -2654,6 +3464,187 @@ mod tests {
         );
         assert!(calls[1].contains("<u:Play"), "{calls:?}");
         assert!(calls[2].contains("<u:Stop"), "{calls:?}");
+    }
+
+    #[test]
+    fn ladder_decisions_match_the_reference_table() {
+        let mut probed = ProbedMedia {
+            mime: "video/mp2t".to_string(),
+            is_audio: Some(false),
+            is_live: true,
+            video_codec: Some("h264".to_string()),
+            audio_codec: Some("aac".to_string()),
+        };
+        // Compatible TS (H.264/AAC): remux relay, never a transcode.
+        assert_eq!(
+            chromecast_plan(&probed),
+            CastPlan::Relay {
+                mode: RelayMode::Remux
+            }
+        );
+        assert!(!relay_audio_transcode(&probed));
+        // Incompatible video codec in the wrong container: transcode.
+        probed.video_codec = Some("hevc".to_string());
+        assert_eq!(
+            chromecast_plan(&probed),
+            CastPlan::Relay {
+                mode: RelayMode::Transcode
+            }
+        );
+        // Incompatible audio alone: remux video, re-encode audio.
+        probed.video_codec = Some("h264".to_string());
+        probed.audio_codec = Some("opus".to_string());
+        assert_eq!(relay_mode(&probed), RelayMode::Remux);
+        assert!(relay_audio_transcode(&probed));
+        let args = relay_ffmpeg_args(
+            "ffmpeg",
+            "http://x/tv",
+            RelayMode::Remux,
+            true,
+            std::path::Path::new("/tmp/index.m3u8"),
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("-c:v copy"), "{joined}");
+        assert!(joined.contains("-c:a aac"), "{joined}");
+        let args = relay_ffmpeg_args(
+            "ffmpeg",
+            "http://x/tv",
+            RelayMode::Remux,
+            false,
+            std::path::Path::new("/tmp/index.m3u8"),
+        );
+        assert!(args.join(" ").contains("-c copy"));
+        let args = relay_ffmpeg_args(
+            "ffmpeg",
+            "http://x/tv",
+            RelayMode::Transcode,
+            false,
+            std::path::Path::new("/tmp/index.m3u8"),
+        );
+        assert!(args.join(" ").contains("libx264"));
+        // Compatible file: direct. Audio-only: direct audio.
+        probed.mime = "video/mp4".to_string();
+        assert_eq!(
+            chromecast_plan(&probed),
+            CastPlan::Direct {
+                mime: "video/mp4".to_string()
+            }
+        );
+        probed.mime = "audio/mpeg".to_string();
+        probed.is_audio = Some(true);
+        assert_eq!(
+            chromecast_plan(&probed),
+            CastPlan::Direct {
+                mime: "audio/mpeg".to_string()
+            }
+        );
+        // HLS source: direct.
+        probed.mime = "application/vnd.apple.mpegurl".to_string();
+        probed.is_audio = Some(false);
+        assert!(matches!(chromecast_plan(&probed), CastPlan::Direct { .. }));
+        // Roku: TS relays, MP4 goes direct under Roku's label.
+        probed.mime = "video/mp2t".to_string();
+        assert!(matches!(roku_plan(&probed), CastPlan::Relay { .. }));
+        probed.mime = "video/mp4".to_string();
+        assert_eq!(
+            roku_plan(&probed),
+            CastPlan::Direct {
+                mime: "video/mp4".to_string()
+            }
+        );
+        // One-connection rule at the decision level: same source
+        // and mode reuses; anything else does not.
+        assert!(relay_reusable(
+            Some("http://x/tv"),
+            Some(RelayMode::Remux),
+            "http://x/tv",
+            RelayMode::Remux
+        ));
+        assert!(!relay_reusable(
+            Some("http://x/tv"),
+            Some(RelayMode::Remux),
+            "http://x/other",
+            RelayMode::Remux
+        ));
+        assert!(!relay_reusable(
+            Some("http://x/tv"),
+            Some(RelayMode::Remux),
+            "http://x/tv",
+            RelayMode::Transcode
+        ));
+        assert!(!relay_reusable(None, None, "http://x/tv", RelayMode::Remux));
+    }
+
+    #[test]
+    fn frozen_receiver_gets_one_recovery_then_a_failure() {
+        let mut tracker = CastProgressTracker::new();
+        // Advancing playback: no action.
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(10.0), 0),
+            FrozenAction::None
+        );
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(15.0), 5_000),
+            FrozenAction::None
+        );
+        // Frozen, but not yet for the stall window.
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(15.0), 20_000),
+            FrozenAction::None
+        );
+        // Frozen past the window: one recovery.
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(15.0), 26_000),
+            FrozenAction::Recover
+        );
+        // Still frozen, inside the recovery interval: wait.
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(15.0), 40_000),
+            FrozenAction::None
+        );
+        // Still frozen after the interval: failure surfaces.
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(15.0), 57_000),
+            FrozenAction::Fail
+        );
+        // A position that advances again clears the slate: the
+        // next freeze earns a fresh recovery, not a failure.
+        let mut tracker = CastProgressTracker::new();
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(3.0), 0),
+            FrozenAction::None
+        );
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(3.0), 21_000),
+            FrozenAction::Recover
+        );
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(9.0), 25_000),
+            FrozenAction::None
+        );
+        assert_eq!(
+            tracker.observe(ReceiverState::Playing, Some(1), Some(9.0), 46_000),
+            FrozenAction::Recover
+        );
+        // A deliberate pause is left alone indefinitely.
+        assert_eq!(
+            tracker.observe(ReceiverState::Paused, Some(1), Some(9.0), 90_000),
+            FrozenAction::None
+        );
+        assert_eq!(
+            tracker.observe(ReceiverState::Paused, Some(1), Some(9.0), 900_000),
+            FrozenAction::None
+        );
+        // An idle (ended) live load recovers once, then fails.
+        let mut tracker = CastProgressTracker::new();
+        assert_eq!(
+            tracker.observe(ReceiverState::Idle, Some(1), None, 0),
+            FrozenAction::Recover
+        );
+        assert_eq!(
+            tracker.observe(ReceiverState::Idle, Some(1), None, 31_000),
+            FrozenAction::Fail
+        );
     }
 
     #[test]
