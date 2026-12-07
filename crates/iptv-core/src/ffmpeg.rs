@@ -1,10 +1,10 @@
-//! Finding the FFmpeg executable (issue #216).
+//! Finding the `FFmpeg` executable (issue #216).
 //!
 //! Recording, archive downloads, catch-up captures, clips and
-//! subtitle extraction all shell out to FFmpeg. The release
+//! subtitle extraction all shell out to `FFmpeg`. The release
 //! packages ship a copy beside the app binary (PACKAGING.md), so
 //! resolution checks there first: a clean install with no system
-//! FFmpeg on PATH still records. Before this module every call
+//! `FFmpeg` on PATH still records. Before this module every call
 //! site spawned the bare name `ffmpeg` and silently depended on
 //! whatever the user's PATH provided — Python ships the binary
 //! with the app on Windows and macOS and declares the dependency
@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The FFmpeg file name on this platform.
+/// The `FFmpeg` file name on this platform.
 #[must_use]
 pub fn ffmpeg_file_name() -> &'static str {
     if cfg!(windows) {
@@ -59,13 +59,13 @@ pub fn ffmpeg_path_from(candidates: &[PathBuf], probe: impl Fn(&Path) -> bool) -
         )
 }
 
-/// Resolve the FFmpeg executable for a real spawn: the bundled
+/// Resolve the `FFmpeg` executable for a real spawn: the bundled
 /// copy beside the app first, PATH after that.
 #[must_use]
 pub fn ffmpeg_path() -> String {
     let exe_dir = crate::config::exe_dir();
     let candidates = ffmpeg_candidates(exe_dir.as_deref(), std::env::var_os("PATH").as_deref());
-    ffmpeg_path_from(&candidates, |path| path.is_file())
+    ffmpeg_path_from(&candidates, std::path::Path::is_file)
 }
 
 #[cfg(test)]
@@ -122,14 +122,14 @@ mod tests {
         // Only the PATH copy exists: it wins over the missing
         // bundled positions.
         assert_eq!(
-            ffmpeg_path_from(&candidates, |path| path.is_file()),
+            ffmpeg_path_from(&candidates, std::path::Path::is_file),
             on_path_dir.join(ffmpeg_file_name()).to_string_lossy()
         );
         // The bundled copy appears beside the executable: it now
         // outranks PATH.
         std::fs::write(&bundled, b"bundled").expect("bundled ffmpeg");
         assert_eq!(
-            ffmpeg_path_from(&candidates, |path| path.is_file()),
+            ffmpeg_path_from(&candidates, std::path::Path::is_file),
             bundled.to_string_lossy()
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -139,7 +139,7 @@ mod tests {
     fn resolution_falls_back_to_the_bare_name() {
         let candidates = ffmpeg_candidates(Some(Path::new("/no/such/dir")), None);
         assert_eq!(
-            ffmpeg_path_from(&candidates, |path| path.is_file()),
+            ffmpeg_path_from(&candidates, std::path::Path::is_file),
             "ffmpeg"
         );
         assert_eq!(ffmpeg_path_from(&[], |_| true), "ffmpeg");
