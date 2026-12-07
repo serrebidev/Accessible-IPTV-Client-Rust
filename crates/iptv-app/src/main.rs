@@ -46,7 +46,9 @@ use iptv_core::{
     account_info::Account,
     bookmarks::Bookmarks,
     browser::{BrowseEvent, BrowserWorker},
-    cast::{CastDevice, CastEvent, CastWorker},
+    cast::{
+        CastChannel, CastDevice, CastEvent, CastPlayOutcome, CastRoute, CastSession, CastWorker,
+    },
     categories::Category,
     config::{self, Config},
     dvr::{channel_from_snapshot, DvrAction, DvrSchedule},
@@ -7242,29 +7244,18 @@ struct CastUi {
     view: Rc<RefCell<CastView>>,
 }
 
-/// One cast the app believes is live (N20): the device and
-/// the channel URL it was started from — the pre-proxy source,
-/// which is what the one-stream provider check counts
-/// (Python's `_active_cast_source_url`).
-#[derive(Clone)]
-struct ActiveCast {
-    device: CastDevice,
-    source_url: String,
-    /// The cast request token (Python PR #56): only the
-    /// completion for THIS request may adopt or clear it.
-    request: u64,
-}
-
 #[derive(Default)]
 struct CastView {
     devices: Vec<CastDevice>,
     channel: Option<Channel>,
-    /// The cast playing now, promoted from `pending_cast` when
-    /// the worker confirms it.
-    active_cast: Option<ActiveCast>,
-    /// The cast asked for most recently, awaiting the worker's
-    /// verdict.
-    pending_cast: Option<ActiveCast>,
+    /// The persistent cast connection (core `CastSession`):
+    /// the selected receiver, its confirmed cast and the play
+    /// awaiting the receiver's verdict.
+    session: CastSession,
+    /// Whether the pending cast, once the receiver confirms
+    /// it, hands off from local playback (a routed channel
+    /// play or the player window's Cast action).
+    pending_handoff_local: bool,
 }
 
 /// The source URL of the live cast, when one is held.
@@ -7272,18 +7263,19 @@ fn cast_source_url(slot: &Rc<RefCell<Option<CastUi>>>) -> Option<String> {
     slot.borrow().as_ref().and_then(|ui| {
         ui.view
             .borrow()
-            .active_cast
-            .as_ref()
-            .map(|active| active.source_url.clone())
+            .session
+            .current_channel()
+            .map(|channel| channel.source_url.clone())
     })
 }
 
-/// Whether a cast session is live (N20 refusals consult it,
-/// like Python's `caster.is_connected()`).
+/// Whether a cast receiver is selected (N20 refusals consult
+/// it, like Python's `caster.is_connected()`: a selection is
+/// enough, playing or not).
 fn cast_is_active(slot: &Rc<RefCell<Option<CastUi>>>) -> bool {
     slot.borrow()
         .as_ref()
-        .is_some_and(|ui| ui.view.borrow().active_cast.is_some())
+        .is_some_and(|ui| ui.view.borrow().session.is_connected())
 }
 
 /// The live cast's source URL as seen from a player handle.
@@ -7292,32 +7284,95 @@ fn player_cast_source(player: Option<&Rc<RefCell<PlayerState>>>) -> Option<Strin
     cast_source_url(&state.shared.as_ref()?.cast_ui)
 }
 
-/// Python's connected prompt (main.py:8703), shared by the
-/// Cast entry points and the cast window's Play button:
-/// returns true when a cast was live and the prompt was shown
-/// — the caller then does nothing more, whichever way it was
-/// answered. A Yes disconnects through the cast worker
-/// (Python disconnects on a background thread; the worker is
-/// ours).
-fn prompt_cast_disconnect(
-    parent: &dyn WxWidget,
-    view: &Rc<RefCell<CastView>>,
-    worker: &CastWorker,
+/// The cast device list's labels: the selected receiver is
+/// marked, so the persistent connection is visible (and
+/// announced) in the list itself.
+fn refresh_cast_device_labels(devices: ListBox, view: &Rc<RefCell<CastView>>) {
+    let view = view.borrow();
+    let selected = view.session.selected_device();
+    let labels: Vec<String> = view
+        .devices
+        .iter()
+        .map(|device| {
+            let connected = selected.is_some_and(|sel| {
+                sel.kind == device.kind && sel.control_url == device.control_url
+            });
+            if connected {
+                trf("{name} (connected)", &[("name", &device.name)])
+            } else {
+                device.name.clone()
+            }
+        })
+        .collect();
+    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    devices.set_items(&refs);
+}
+
+/// Route a channel play to the selected receiver (Python's
+/// `_launch_stream` caster branch): while a receiver is
+/// connected, Enter on a channel sends it there instead of
+/// opening a second local stream. Returns true when the play
+/// was routed. Local playback is not touched here — it is
+/// given up in `poll_cast` only when the receiver confirms
+/// the cast (the handoff ordering in Python's
+/// `_cast_from_internal_player`).
+fn route_play_to_cast(
+    player: &Rc<RefCell<PlayerState>>,
+    channel: &Channel,
+    status: Status,
 ) -> bool {
-    let active = view.borrow().active_cast.clone();
-    let Some(active) = active else {
+    let Some(shared) = player.borrow().shared.clone() else {
         return false;
     };
-    let message = trf(
-        "Currently connected to: {device}\n\nDisconnect?",
-        &[("device", &active.device.name)],
+    let Some(ui) = shared.cast_ui.borrow().clone() else {
+        return false;
+    };
+    let device = {
+        let view = ui.view.borrow();
+        match view.session.route_play() {
+            CastRoute::Receiver(device) => device,
+            CastRoute::Local => return false,
+        }
+    };
+    let (clean_url, _) = iptv_core::playback::split_stream_modifiers(&channel.url);
+    let headers = iptv_core::downloads::channel_headers(channel);
+    let probed_mime = iptv_core::cast::guess_mime(&clean_url);
+    let source_url = clean_url.clone();
+    let play_url = if headers.is_empty() {
+        clean_url
+    } else {
+        let mut slot = shared.proxy.borrow_mut();
+        if slot.is_none() {
+            *slot = iptv_core::proxy::ProxyServer::start().ok();
+        }
+        match slot.as_ref() {
+            Some(server) => server.url_for(&clean_url, &headers),
+            None => clean_url,
+        }
+    };
+    let request = shared.cast_worker.play(
+        device.clone(),
+        play_url,
+        channel.name.clone(),
+        Some(probed_mime),
     );
-    let dialog = MessageDialog::builder(parent, &message, &tr("Casting"))
-        .with_style(MessageDialogStyle::YesNo | MessageDialogStyle::IconQuestion)
-        .build();
-    if dialog.show_modal_tracked() == ID_YES {
-        worker.stop(active.device.clone());
+    {
+        let mut view = ui.view.borrow_mut();
+        view.session.note_pending(
+            request,
+            CastChannel {
+                title: channel.name.clone(),
+                source_url,
+            },
+        );
+        view.pending_handoff_local = true;
     }
+    shared.cast_pending.set(true);
+    assert!(shared.timer.start(50, false));
+    status.set_label(&trf(
+        "Casting {channel} to {device}...",
+        &[("channel", &channel.name), ("device", &device.name)],
+    ));
     true
 }
 
@@ -7335,12 +7390,98 @@ fn open_cast_window(wiring: &Wiring, list: ListCtrl) {
     );
 }
 
-/// The cast window's Play / Stop / Refresh bindings.
-#[allow(clippy::too_many_arguments)]
+/// The cast window's Play press: Connect the selected
+/// receiver (stopping a different live one first), then cast
+/// the window's channel when there is one. With no channel the
+/// press is a pure Connect — nothing is sent, and later plays
+/// route to the receiver.
+fn cast_window_play(
+    view: &Rc<RefCell<CastView>>,
+    worker: &Rc<CastWorker>,
+    pending: &Rc<std::cell::Cell<bool>>,
+    timer: &Rc<Timer<Frame>>,
+    proxy: &Rc<RefCell<Option<iptv_core::proxy::ProxyServer>>>,
+    status: Status,
+    devices: ListBox,
+) {
+    let Some(selection) = devices.get_selection() else {
+        return;
+    };
+    let (device, channel) = {
+        let view = view.borrow();
+        let Some(device) = view.devices.get(selection as usize).cloned() else {
+            return;
+        };
+        (device, view.channel.clone())
+    };
+    // Cast Connect (Python's `connect`): Play first
+    // selects the receiver — switching away from a
+    // different live receiver stops that one — and only
+    // then casts the window's channel, when there is
+    // one. With no channel the press is a pure Connect:
+    // nothing is sent, and later plays route here.
+    if let Some(old) = view.borrow_mut().session.connect(device.clone()) {
+        worker.stop(old);
+    }
+    refresh_cast_device_labels(devices, view);
+    let Some(channel) = channel else {
+        status.set_label(&trf(
+            "Connected to {device}. Plays will go to it.",
+            &[("device", &device.name)],
+        ));
+        return;
+    };
+    let (clean_url, _) = iptv_core::playback::split_stream_modifiers(&channel.url);
+    let headers = iptv_core::downloads::channel_headers(&channel);
+    // The media type is probed from the original stream and
+    // travels independently of the playback URL (S04): the
+    // proxy URL below is an opaque `/s/<hash>` path that
+    // cannot reveal HLS/TS to the renderer.
+    let probed_mime = iptv_core::cast::guess_mime(&clean_url);
+    let source_url = clean_url.clone();
+    let play_url = if headers.is_empty() {
+        clean_url
+    } else {
+        let mut slot = proxy.borrow_mut();
+        if slot.is_none() {
+            *slot = iptv_core::proxy::ProxyServer::start().ok();
+        }
+        match slot.as_ref() {
+            Some(server) => server.url_for(&clean_url, &headers),
+            None => clean_url,
+        }
+    };
+    let request = worker.play(
+        device.clone(),
+        play_url,
+        channel.name.clone(),
+        Some(probed_mime),
+    );
+    {
+        let mut view = view.borrow_mut();
+        view.session.note_pending(
+            request,
+            CastChannel {
+                title: channel.name.clone(),
+                source_url,
+            },
+        );
+        view.pending_handoff_local = false;
+    }
+    pending.set(true);
+    assert!(timer.start(50, false));
+    status.set_label(&trf(
+        "Casting {channel} to {device}...",
+        &[("channel", &channel.name), ("device", &device.name)],
+    ));
+}
+
+/// The cast window's Play / Stop / Disconnect / Refresh bindings.
+#[allow(clippy::too_many_arguments)] // one argument per cast-window control handle
 fn bind_cast_buttons(
-    frame: Frame,
     play: Button,
     stop: Button,
+    disconnect: Button,
     refresh: Button,
     devices: ListBox,
     view: &Rc<RefCell<CastView>>,
@@ -7357,73 +7498,49 @@ fn bind_cast_buttons(
         let timer = Rc::clone(timer);
         let proxy = Rc::clone(proxy);
         play.on_click(move |_| {
-            // N20: starting a cast while one is live asks
-            // Python's disconnect question instead.
-            if prompt_cast_disconnect(&frame, &view, &worker) {
-                return;
-            }
-            let Some(selection) = devices.get_selection() else {
-                return;
-            };
-            let (device, channel) = {
-                let view = view.borrow();
-                let (Some(device), Some(channel)) = (
-                    view.devices.get(selection as usize).cloned(),
-                    view.channel.clone(),
-                ) else {
-                    return;
-                };
-                (device, channel)
-            };
-            let (clean_url, _) = iptv_core::playback::split_stream_modifiers(&channel.url);
-            let headers = iptv_core::downloads::channel_headers(&channel);
-            // The media type is probed from the original stream and
-            // travels independently of the playback URL (S04): the
-            // proxy URL below is an opaque `/s/<hash>` path that
-            // cannot reveal HLS/TS to the renderer.
-            let probed_mime = iptv_core::cast::guess_mime(&clean_url);
-            let source_url = clean_url.clone();
-            let play_url = if headers.is_empty() {
-                clean_url
-            } else {
-                let mut slot = proxy.borrow_mut();
-                if slot.is_none() {
-                    *slot = iptv_core::proxy::ProxyServer::start().ok();
-                }
-                match slot.as_ref() {
-                    Some(server) => server.url_for(&clean_url, &headers),
-                    None => clean_url,
-                }
-            };
-            let request = worker.play(
-                device.clone(),
-                play_url,
-                channel.name.clone(),
-                Some(probed_mime),
-            );
-            view.borrow_mut().pending_cast = Some(ActiveCast {
-                device: device.clone(),
-                source_url,
-                request,
-            });
-            pending.set(true);
-            assert!(timer.start(50, false));
-            status.set_label(&trf(
-                "Casting {channel} to {device}...",
-                &[("channel", &channel.name), ("device", &device.name)],
-            ));
+            cast_window_play(&view, &worker, &pending, &timer, &proxy, status, devices);
         });
     }
     {
         let view = Rc::clone(view);
         let worker = Rc::clone(worker);
         stop.on_click(move |_| {
+            // Stop ends the receiver's playback but keeps the
+            // connection (Python's `stop_playback`); with no
+            // connection it stops the selected device, as
+            // before.
+            if let Some(device) = view.borrow_mut().session.stop_playback() {
+                if view.borrow().session.is_connected() {
+                    worker.stop(device);
+                    status.set_label("Stopping the cast...");
+                    return;
+                }
+            }
             let Some(selection) = devices.get_selection() else {
                 return;
             };
             if let Some(device) = view.borrow().devices.get(selection as usize).cloned() {
                 worker.stop(device);
                 status.set_label("Stopping the cast...");
+            }
+        });
+    }
+    {
+        let view = Rc::clone(view);
+        let worker = Rc::clone(worker);
+        disconnect.on_click(move |_| {
+            // Disconnect (Python's `disconnect`): the receiver
+            // is stopped and deselected, and plays route
+            // locally again.
+            let stopped = view.borrow_mut().session.disconnect();
+            refresh_cast_device_labels(devices, &view);
+            match stopped {
+                Some(device) => {
+                    let name = device.name.clone();
+                    worker.stop(device);
+                    status.set_label(&trf("Disconnected from {device}.", &[("device", &name)]));
+                }
+                None => status.set_label("Not connected to a cast device."),
             }
         });
     }
@@ -7463,6 +7580,8 @@ fn ensure_cast_ui(
     play.set_accessibility_label(&tr("Play on device"));
     let stop = Button::builder(&panel).with_label("&Stop").build();
     stop.set_accessibility_label(&tr("Stop casting"));
+    let disconnect = Button::builder(&panel).with_label("&Disconnect").build();
+    disconnect.set_accessibility_label(&tr("Disconnect from device"));
     let refresh = Button::builder(&panel).with_label("&Refresh").build();
     refresh.set_accessibility_label(&tr("Refresh devices"));
     let status_label = StaticText::builder(&panel)
@@ -7486,7 +7605,7 @@ fn ensure_cast_ui(
         view,
     };
     bind_cast_buttons(
-        frame, play, stop, refresh, devices, &ui.view, worker, pending, timer, proxy, status,
+        play, stop, disconnect, refresh, devices, &ui.view, worker, pending, timer, proxy, status,
     );
     {
         let frame_hide = frame;
@@ -7509,11 +7628,9 @@ fn poll_cast(wiring: &Wiring, status: Status) {
         match event {
             CastEvent::Devices(devices) => {
                 let count = devices.len();
-                let names: Vec<String> = devices.iter().map(|d| d.name.clone()).collect();
                 ui.view.borrow_mut().devices = devices;
-                let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                ui.devices.set_items(&refs);
-                if !refs.is_empty() {
+                refresh_cast_device_labels(ui.devices, &ui.view);
+                if count > 0 {
                     ui.devices.set_selection(0, true);
                 }
                 if count == 0 {
@@ -7528,26 +7645,24 @@ fn poll_cast(wiring: &Wiring, status: Status) {
                 status.set_label("Cast device search finished.");
             }
             CastEvent::Played(request, Ok(name)) => {
-                // N20: the worker confirmed the cast — it is
-                // the live session the refusals consult.
-                // Python PR #56: only the CURRENT request's
-                // completion adopts the pending cast; a
-                // superseded play finishing late changes
-                // nothing.
-                let mut view = ui.view.borrow_mut();
-                let current = view
-                    .pending_cast
-                    .as_ref()
-                    .is_some_and(|pending| pending.request == request);
-                if current {
-                    if let Some(pending) = view.pending_cast.take() {
-                        if pending.device.name == name {
-                            view.active_cast = Some(pending);
-                        }
+                // The session settles the request (Python
+                // PR #56's token rule): only the CURRENT
+                // request's confirmation adopts the pending
+                // cast — a superseded play finishing late
+                // changes nothing. Adoption is also the moment
+                // local playback is given up for a routed
+                // play: never before the receiver confirms.
+                let (outcome, handoff) = {
+                    let mut view = ui.view.borrow_mut();
+                    let outcome = view.session.complete_play(request, true);
+                    let handoff = view.pending_handoff_local;
+                    view.pending_handoff_local = false;
+                    (outcome, handoff)
+                };
+                if outcome == CastPlayOutcome::Adopted {
+                    if handoff {
+                        menu_player_transport(wiring, false);
                     }
-                }
-                drop(view);
-                if current {
                     ui.status
                         .set_label(&trf("Casting to {name}.", &[("name", &name)]));
                     status.set_label(&trf("Casting to {name}.", &[("name", &name)]));
@@ -7556,34 +7671,35 @@ fn poll_cast(wiring: &Wiring, status: Status) {
             CastEvent::Played(request, Err(error)) => {
                 // Python PR #56: a superseded request's failure
                 // is logged, but it neither clears the newer
-                // pending cast nor reports over it.
-                let current = {
+                // pending cast nor reports over it. A CURRENT
+                // request's failure disconnects the session
+                // (Python's `_start_cast_request` failure
+                // path); local playback was never touched.
+                let outcome = {
                     let mut view = ui.view.borrow_mut();
-                    let current = view
-                        .pending_cast
-                        .as_ref()
-                        .is_some_and(|pending| pending.request == request);
-                    if current {
-                        view.pending_cast = None;
-                    }
-                    current
+                    let outcome = view.session.complete_play(request, false);
+                    view.pending_handoff_local = false;
+                    outcome
                 };
                 iptv_core::applog::error("cast", &format!("Casting failed: {error}"));
-                if current {
+                if outcome == CastPlayOutcome::FailedDisconnected {
+                    refresh_cast_device_labels(ui.devices, &ui.view);
                     ui.status
                         .set_label(&trf("Casting failed: {error}", &[("error", &error)]));
+                    status.set_label(&trf("Casting failed: {error}", &[("error", &error)]));
                 }
             }
             CastEvent::Stopped(name) => {
-                let mut view = ui.view.borrow_mut();
-                if view
-                    .active_cast
-                    .as_ref()
-                    .is_some_and(|active| active.device.name == name)
                 {
-                    view.active_cast = None;
+                    let mut view = ui.view.borrow_mut();
+                    let selected = view
+                        .session
+                        .selected_device()
+                        .is_some_and(|device| device.name == name);
+                    if selected {
+                        view.session.stop_playback();
+                    }
                 }
-                drop(view);
                 ui.status
                     .set_label(&trf("Stopped casting to {name}.", &[("name", &name)]));
             }
@@ -12270,6 +12386,14 @@ fn play_channel_inner(
         let mut state = player.borrow_mut();
         state.pending_play = None;
         state.vlc_error = None;
+    }
+    // Cast Connect (Python's `_launch_stream`): while a
+    // receiver is selected, the play routes to it instead of
+    // opening a second local stream — and skips the resume
+    // offer, like the reference. `force_internal` plays (the
+    // Recording Library) always stay local.
+    if !force_internal && route_play_to_cast(player, channel, status) {
+        return;
     }
     let probe = PlaybackRequest::for_channel(channel, None);
     // C7: an explicit start (queue hand-off, play from a
@@ -18087,11 +18211,9 @@ fn show_cast_for(
     channel: Option<&Channel>,
 ) {
     let ui = ensure_cast_ui(ui_slot, worker, pending, timer, proxy);
-    // N20: Python's cast dialog opens with the disconnect
-    // prompt when a cast is already live, and nothing else.
-    if prompt_cast_disconnect(&ui.frame, &ui.view, worker) {
-        return;
-    }
+    // Cast Connect: opening the window never prompts — a live
+    // connection is shown in the device list and managed with
+    // the window's Disconnect button.
     ui.frame.show(true);
     ui.frame.raise();
     ui.view.borrow_mut().channel = channel.cloned();

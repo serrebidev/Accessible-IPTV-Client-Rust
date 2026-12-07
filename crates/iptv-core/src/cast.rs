@@ -1360,6 +1360,179 @@ pub enum CastEvent {
     Stopped(String),
 }
 
+// ---------------------------------------------------------------------------
+// Connected-receiver session (casting.py's CastingManager session)
+// ---------------------------------------------------------------------------
+
+/// One channel handed to a receiver: the title and the pre-proxy
+/// source URL (what the one-stream provider check counts).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CastChannel {
+    pub title: String,
+    pub source_url: String,
+}
+
+/// Where a play request goes (the routing decision the app makes
+/// at its play entry points, Python's `caster.is_connected()`
+/// branch in `_launch_stream`).
+#[derive(Clone, Debug)]
+pub enum CastRoute {
+    /// No receiver is selected: play locally.
+    Local,
+    /// A receiver is selected: the play goes to it, and local
+    /// playback is given up only when the receiver confirms.
+    Receiver(CastDevice),
+}
+
+/// The verdict on a finished cast play request.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CastPlayOutcome {
+    /// The completion names a superseded request (or none is
+    /// pending): it changes nothing (Python PR #56).
+    Stale,
+    /// The receiver confirmed: the pending channel is now the
+    /// live cast, and only now may local playback be given up.
+    Adopted,
+    /// The current request failed. Python's app-level cast
+    /// request (`_start_cast_request`) answers a failed play by
+    /// disconnecting from the receiver entirely, so the session
+    /// is back to no device selected; local playback was never
+    /// touched and keeps whatever it was doing.
+    FailedDisconnected,
+}
+
+fn same_cast_device(a: &CastDevice, b: &CastDevice) -> bool {
+    a.kind == b.kind && a.control_url == b.control_url
+}
+
+/// The persistent cast connection (port of the session half of
+/// Python's `CastingManager`): Connect selects a receiver before
+/// anything plays — nothing is sent — and while a receiver is
+/// selected, plays route to it instead of opening a second local
+/// stream. Selecting a different receiver stops the old one's
+/// playback first; the caller performs that stop with the device
+/// `connect`/`disconnect` hand back.
+#[derive(Clone, Debug, Default)]
+pub struct CastSession {
+    device: Option<CastDevice>,
+    current: Option<CastChannel>,
+    pending: Option<(u64, CastChannel)>,
+}
+
+impl CastSession {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The selected receiver, connected or casting.
+    #[must_use]
+    pub fn selected_device(&self) -> Option<&CastDevice> {
+        self.device.as_ref()
+    }
+
+    /// Python's `is_connected`: a receiver is selected, whether
+    /// or not anything is playing on it yet.
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.device.is_some()
+    }
+
+    /// The channel the receiver has confirmed it is playing.
+    #[must_use]
+    pub fn current_channel(&self) -> Option<&CastChannel> {
+        self.current.as_ref()
+    }
+
+    /// Whether a confirmed cast is live on the receiver.
+    #[must_use]
+    pub fn is_casting(&self) -> bool {
+        self.current.is_some()
+    }
+
+    /// Select a receiver (Python's `connect`/`_select_device`):
+    /// nothing is sent to it. Returns the previous receiver when
+    /// it differs and had playback or a pending play, so the
+    /// caller can stop it; selecting the same receiver again
+    /// keeps its cast.
+    pub fn connect(&mut self, device: CastDevice) -> Option<CastDevice> {
+        if let Some(current) = &self.device {
+            if same_cast_device(current, &device) {
+                self.device = Some(device);
+                return None;
+            }
+        }
+        let stop = if self.current.is_some() || self.pending.is_some() {
+            self.device.clone()
+        } else {
+            None
+        };
+        self.device = Some(device);
+        self.current = None;
+        self.pending = None;
+        stop
+    }
+
+    /// Deselect the receiver (Python's `disconnect`): playback
+    /// stops and later plays route locally again. Returns the
+    /// receiver the caller should stop, when one was selected.
+    pub fn disconnect(&mut self) -> Option<CastDevice> {
+        let device = self.device.take();
+        self.current = None;
+        self.pending = None;
+        device
+    }
+
+    /// Stop the receiver's playback but keep it selected
+    /// (Python's `stop_playback`). Returns the receiver the
+    /// caller should stop, when one is selected.
+    pub fn stop_playback(&mut self) -> Option<CastDevice> {
+        self.current = None;
+        self.pending = None;
+        self.device.clone()
+    }
+
+    /// Where the next play goes.
+    #[must_use]
+    pub fn route_play(&self) -> CastRoute {
+        self.device
+            .clone()
+            .map_or(CastRoute::Local, CastRoute::Receiver)
+    }
+
+    /// Record a play the worker has been asked to make, under
+    /// the worker's request token. The confirmed cast is NOT
+    /// replaced yet: the receiver still holds the old channel
+    /// (and local playback keeps running) until `complete_play`
+    /// adopts this one.
+    pub fn note_pending(&mut self, request: u64, channel: CastChannel) {
+        self.pending = Some((request, channel));
+    }
+
+    /// Settle a finished play request. A completion for any
+    /// token but the pending one is stale and ignored. Success
+    /// adopts the pending channel as the live cast; failure
+    /// disconnects the session, mirroring the reference's
+    /// app-level failure handling.
+    pub fn complete_play(&mut self, request: u64, success: bool) -> CastPlayOutcome {
+        let Some((pending_request, channel)) = self.pending.take() else {
+            return CastPlayOutcome::Stale;
+        };
+        if pending_request != request {
+            self.pending = Some((pending_request, channel));
+            return CastPlayOutcome::Stale;
+        }
+        if success {
+            self.current = Some(channel);
+            CastPlayOutcome::Adopted
+        } else {
+            self.device = None;
+            self.current = None;
+            CastPlayOutcome::FailedDisconnected
+        }
+    }
+}
+
 /// Background casting worker: discovery and device control off the UI
 /// thread (SSDP windows run for seconds).
 pub struct CastWorker {
@@ -1796,4 +1969,124 @@ mod tests {
         assert!(stop.contains(r#""playerid":3"#), "{stop}");
     }
 
+    fn session_device(name: &str) -> CastDevice {
+        CastDevice {
+            name: name.into(),
+            control_url: format!("http://{name}.local:8080"),
+            manufacturer: "Kodi".into(),
+            sink_mimes: Vec::new(),
+            kind: CastKind::Kodi,
+        }
+    }
+
+    fn session_channel(title: &str) -> CastChannel {
+        CastChannel {
+            title: title.into(),
+            source_url: format!("http://provider/{title}"),
+        }
+    }
+
+    #[test]
+    fn cast_session_connect_then_play_routes_to_the_receiver() {
+        // Python: connect() selects the receiver and sends
+        // nothing; the next play routes to it, and the cast is
+        // only live once the receiver confirms.
+        let mut session = CastSession::new();
+        assert!(matches!(session.route_play(), CastRoute::Local));
+        let device = session_device("kodi");
+        assert!(session.connect(device.clone()).is_none());
+        assert!(session.is_connected());
+        assert!(!session.is_casting());
+        let CastRoute::Receiver(routed) = session.route_play() else {
+            panic!("connected session must route to the receiver");
+        };
+        assert_eq!(routed.control_url, device.control_url);
+        session.note_pending(7, session_channel("A"));
+        // Not yet confirmed: nothing is the live cast, so local
+        // playback has not been given up.
+        assert!(!session.is_casting());
+        assert_eq!(session.complete_play(7, true), CastPlayOutcome::Adopted);
+        assert_eq!(session.current_channel(), Some(&session_channel("A")));
+    }
+
+    #[test]
+    fn cast_session_switch_keeps_the_old_cast_until_confirmation() {
+        let mut session = CastSession::new();
+        session.connect(session_device("kodi"));
+        session.note_pending(1, session_channel("A"));
+        assert_eq!(session.complete_play(1, true), CastPlayOutcome::Adopted);
+        // Enter on channel B: the receiver still holds A until
+        // B is confirmed.
+        session.note_pending(2, session_channel("B"));
+        assert_eq!(session.current_channel(), Some(&session_channel("A")));
+        assert_eq!(session.complete_play(2, true), CastPlayOutcome::Adopted);
+        assert_eq!(session.current_channel(), Some(&session_channel("B")));
+    }
+
+    #[test]
+    fn cast_session_failed_play_disconnects_like_the_reference() {
+        // Python's _start_cast_request answers a failed play by
+        // disconnecting from the receiver: after B fails the
+        // session is unselected and plays route locally again.
+        // (The receiver itself was already stopped by play(),
+        // and local playback was never touched.)
+        let mut session = CastSession::new();
+        session.connect(session_device("kodi"));
+        session.note_pending(1, session_channel("A"));
+        assert_eq!(session.complete_play(1, true), CastPlayOutcome::Adopted);
+        session.note_pending(2, session_channel("B"));
+        assert_eq!(
+            session.complete_play(2, false),
+            CastPlayOutcome::FailedDisconnected
+        );
+        assert!(!session.is_connected());
+        assert!(matches!(session.route_play(), CastRoute::Local));
+    }
+
+    #[test]
+    fn cast_session_stale_completions_change_nothing() {
+        // Python PR #56's token rule, at the session level: a
+        // superseded request finishing late adopts and clears
+        // nothing.
+        let mut session = CastSession::new();
+        session.connect(session_device("kodi"));
+        session.note_pending(1, session_channel("A"));
+        session.note_pending(2, session_channel("B"));
+        assert_eq!(session.complete_play(1, true), CastPlayOutcome::Stale);
+        assert_eq!(session.complete_play(9, false), CastPlayOutcome::Stale);
+        assert!(!session.is_casting());
+        assert_eq!(session.complete_play(2, true), CastPlayOutcome::Adopted);
+        assert_eq!(session.current_channel(), Some(&session_channel("B")));
+        // A disconnect also retires any pending completion.
+        session.note_pending(3, session_channel("C"));
+        let stopped = session.disconnect().expect("selected device");
+        assert_eq!(stopped.name, "kodi");
+        assert_eq!(session.complete_play(3, true), CastPlayOutcome::Stale);
+        assert!(matches!(session.route_play(), CastRoute::Local));
+    }
+
+    #[test]
+    fn cast_session_reselect_and_stop_playback_semantics() {
+        let mut session = CastSession::new();
+        let first = session_device("kodi-one");
+        let second = session_device("kodi-two");
+        session.connect(first.clone());
+        session.note_pending(1, session_channel("A"));
+        assert_eq!(session.complete_play(1, true), CastPlayOutcome::Adopted);
+        // Re-selecting the same receiver keeps its cast and
+        // stops nothing.
+        assert!(session.connect(first.clone()).is_none());
+        assert_eq!(session.current_channel(), Some(&session_channel("A")));
+        // Selecting a different receiver hands the old one back
+        // for stopping and starts unselected-but-connected.
+        let stop = session.connect(second).expect("old receiver");
+        assert_eq!(stop.control_url, first.control_url);
+        assert!(!session.is_casting());
+        // stop_playback keeps the selection; disconnect drops it.
+        session.note_pending(2, session_channel("B"));
+        assert_eq!(session.complete_play(2, true), CastPlayOutcome::Adopted);
+        assert!(session.stop_playback().is_some());
+        assert!(session.is_connected());
+        assert!(!session.is_casting());
+    }
 }
