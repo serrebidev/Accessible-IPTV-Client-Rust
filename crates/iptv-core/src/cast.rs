@@ -97,14 +97,334 @@ pub fn roku_mime_for_media(mime: &str) -> String {
 /// original stream, carried independently of the playback URL
 /// (port of `casting.py`'s probe-then-play split). The playback URL
 /// may be an opaque proxy path (`/s/<hash>`) that says nothing
-/// about the format; only without a probed type do we guess from
-/// the URL itself.
+/// about the format; only without a probed type do we fall back to
+/// the URL. The fallback differs from `guess_mime` in one place
+/// that matters: `guess_mime` is only a guess (the reference keeps
+/// it for labels), and its extensionless default is audio — but a
+/// cast that treats an unknown source as audio sends a TV channel
+/// to a receiver as sound alone. An unknown source with no
+/// extension evidence is therefore treated as video-class
+/// (`video/mp4`, the same default `roku_mime` uses), never audio.
 #[must_use]
 pub fn effective_mime(probed: Option<&str>, url: &str) -> String {
     match probed {
         Some(mime) if !mime.is_empty() => mime.to_string(),
-        _ => guess_mime(url),
+        _ => match mime_by_extension(url_path(url)) {
+            Some(mime) => mime.to_string(),
+            None if url.to_lowercase().contains("aac") => "audio/aac".to_string(),
+            None => "video/mp4".to_string(),
+        },
     }
+}
+
+/// What a bounded probe learned about a stream (the Rust shape of
+/// Python `probe_media`'s result plus `_probe_codecs`' codec
+/// names): the container-level MIME, whether the stream is audio
+/// alone (`None` = the probe could not tell, which the reference
+/// is careful never to upgrade to a fact), whether it is live, and
+/// the first video/audio codec names when a codec probe ran.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProbedMedia {
+    pub mime: String,
+    pub is_audio: Option<bool>,
+    pub is_live: bool,
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
+}
+
+impl ProbedMedia {
+    /// The no-evidence description of a URL: the fallback MIME and
+    /// everything else unknown. A failed probe must look like
+    /// this, not like a measured audio stream.
+    #[must_use]
+    pub fn unknown(url: &str) -> Self {
+        Self {
+            mime: effective_mime(None, url),
+            is_audio: None,
+            is_live: false,
+            video_codec: None,
+            audio_codec: None,
+        }
+    }
+
+    /// Whether the probe proved the stream carries sound alone.
+    #[must_use]
+    pub fn is_audio_only(&self) -> bool {
+        self.is_audio == Some(true)
+    }
+}
+
+/// Bytes read to identify a stream (Python's `PROBE_BYTES`):
+/// enough to find the TS packet stride several times over even
+/// when the response begins mid-packet.
+pub const PROBE_BYTES: usize = 2048;
+
+/// Decide a probe result from a response head and its
+/// Content-Type (the decision half of Python `probe_media`, kept
+/// pure so fixtures can drive it): magic bytes win over headers,
+/// because IPTV servers lie about Content-Type. `guessed` is the
+/// URL's `guess_mime`, used only when neither magic nor a known
+/// Content-Type says anything — and then `is_audio` stays
+/// `None`, unknown rather than guessed.
+#[must_use]
+pub fn probe_decision(url: &str, head: &[u8], content_type: &str) -> ProbedMedia {
+    let mut result = ProbedMedia {
+        mime: guess_mime(url),
+        is_audio: None,
+        is_live: false,
+        video_codec: None,
+        audio_codec: None,
+    };
+    let ct = content_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    if ct == "application/vnd.apple.mpegurl" || ct == "application/x-mpegurl" {
+        result.mime = ct;
+        result.is_audio = Some(false);
+        result.is_live = true;
+        return result;
+    }
+    let (is_audio, mime): (Option<bool>, Option<&str>) = if looks_like_mpegts(head) {
+        (Some(false), Some("video/mp2t"))
+    } else if head.starts_with(b"ID3")
+        || head.starts_with(b"\xff\xfb")
+        || head.starts_with(b"\xff\xf3")
+    {
+        (Some(true), Some("audio/mpeg"))
+    } else if head.starts_with(b"OggS") {
+        (Some(true), Some("audio/ogg"))
+    } else if head.starts_with(b"fLaC") {
+        (Some(true), Some("audio/flac"))
+    } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WAVE".as_slice()) {
+        (Some(true), Some("audio/wav"))
+    } else if head.get(4..8) == Some(b"ftyp".as_slice()) {
+        (Some(false), Some("video/mp4"))
+    } else if is_known_audio_type(&ct) {
+        (Some(true), None)
+    } else if is_known_video_type(&ct) {
+        (Some(false), None)
+    } else {
+        (None, None)
+    };
+    if let Some(audio) = is_audio {
+        result.is_audio = Some(audio);
+        result.mime = mime.map_or_else(|| ct.clone(), ToString::to_string);
+    }
+    // MPEG-TS over HTTP is a live channel (segmented streams
+    // aside); true VOD responses report Content-Length instead.
+    result.is_live = result.mime == "video/mp2t";
+    if head.is_empty() && ct.is_empty() {
+        // Every attempt failed, so nothing was measured: the MIME
+        // above is the URL guess, and calling the stream VOD on no
+        // evidence drops the live protections. Treating it as
+        // live only turns those protections on (the reference's
+        // reasoning, kept verbatim in spirit).
+        result.is_live = true;
+    }
+    result
+}
+
+fn is_known_audio_type(ct: &str) -> bool {
+    matches!(
+        ct,
+        "audio/mpeg"
+            | "audio/aac"
+            | "audio/aacp"
+            | "audio/mp4"
+            | "audio/x-m4a"
+            | "audio/ogg"
+            | "audio/flac"
+            | "audio/x-flac"
+            | "audio/wav"
+            | "audio/x-wav"
+    )
+}
+
+fn is_known_video_type(ct: &str) -> bool {
+    matches!(
+        ct,
+        "video/mp4"
+            | "video/webm"
+            | "video/mp2t"
+            | "video/mpeg"
+            | "video/x-matroska"
+            | "video/quicktime"
+            | "video/x-msvideo"
+    )
+}
+
+/// Probe a URL for content type, audio-ness and live-ness (port
+/// of Python `probe_media`): a bounded Range read — up to five
+/// attempts inside an eight-second total budget, three seconds
+/// each, because one sample from a load-balanced CDN is too
+/// little evidence to decide on. Local files are decided from
+/// extension plus magic bytes, as in the reference.
+#[must_use]
+pub fn probe_media(url: &str) -> ProbedMedia {
+    if !url.to_lowercase().starts_with("http://") && !url.to_lowercase().starts_with("https://") {
+        let mut result = ProbedMedia {
+            mime: mime_by_extension(url_path(url))
+                .unwrap_or("application/octet-stream")
+                .to_string(),
+            is_audio: None,
+            is_live: false,
+            video_codec: None,
+            audio_codec: None,
+        };
+        result.is_audio = Some(result.mime.starts_with("audio/"));
+        if let Ok(head) = read_file_head(url, PROBE_BYTES) {
+            if looks_like_mpegts(&head) {
+                result.mime = "video/mp2t".to_string();
+                result.is_audio = Some(false);
+            }
+        }
+        return result;
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(3)))
+        .build()
+        .into();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut head: Vec<u8> = Vec::new();
+    let mut ct = String::new();
+    for attempt in 0..5 {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let attempt_result = agent
+            .get(url)
+            .header("User-Agent", "caster/1.0")
+            .header("Range", &format!("bytes=0-{}", PROBE_BYTES - 1))
+            .call();
+        if let Ok(mut response) = attempt_result {
+            let body_ct = response
+                .headers()
+                .get("content-type")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(u64::try_from(PROBE_BYTES).unwrap_or(2048))
+                .read_to_vec()
+                .unwrap_or_default();
+            if body.len() > head.len() {
+                head = body;
+                ct = body_ct;
+            }
+        }
+        // Enough bytes to prove a packet stride is enough to
+        // decide on; everything working answers in full first time.
+        if head.len() > 3 * 188 {
+            break;
+        }
+        if attempt < 4 {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let backoff = Duration::from_millis(300 * (1 << attempt));
+            std::thread::sleep(backoff.min(remaining));
+        }
+    }
+    probe_decision(url, &head, &ct)
+}
+
+fn read_file_head(path: &str, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = vec![0_u8; limit];
+    let read = file.read(&mut buffer)?;
+    buffer.truncate(read);
+    Ok(buffer)
+}
+
+/// The codec names in an `ffmpeg -i` banner, video first (port of
+/// Python `_probe_codecs`' parse): lines shaped
+/// `Stream #0:1[..](lang): Video: h264 ...`.
+#[must_use]
+pub fn parse_codec_banner(report: &str) -> (Option<String>, Option<String>) {
+    let mut video = None;
+    let mut audio = None;
+    for line in report.lines() {
+        let (at, is_video) = if let Some(at) = line.find(": Video: ") {
+            (at, true)
+        } else if let Some(at) = line.find(": Audio: ") {
+            (at, false)
+        } else {
+            continue;
+        };
+        let rest = &line[at + 9..];
+        let codec: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<String>()
+            .to_lowercase();
+        if codec.is_empty() {
+            continue;
+        }
+        if is_video && video.is_none() {
+            video = Some(codec);
+        } else if !is_video && audio.is_none() {
+            audio = Some(codec);
+        }
+    }
+    (video, audio)
+}
+
+/// Run the bounded codec probe (port of Python `_probe_codecs`):
+/// `ffmpeg -i` with small analyse/probe sizes and an eight-second
+/// kill, parsing whatever banner arrived by then. Costs a whole
+/// connection to the source — callers on one-stream providers run
+/// it sequentially, never beside another probe (see the worker).
+#[must_use]
+pub fn probe_codecs(url: &str) -> (Option<String>, Option<String>) {
+    let args = [
+        "-hide_banner",
+        "-analyzeduration",
+        "2000000",
+        "-probesize",
+        "2000000",
+        "-i",
+        url,
+    ];
+    let spawned = crate::hidden_command(crate::ffmpeg::ffmpeg_path())
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn();
+    let Ok(mut child) = spawned else {
+        return (None, None);
+    };
+    let mut pipe = child.stderr.take();
+    let drain = std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buffer = Vec::new();
+        if let Some(pipe) = &mut pipe {
+            let _ = pipe.read_to_end(&mut buffer);
+        }
+        String::from_utf8_lossy(&buffer).into_owned()
+    });
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => break,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    let _ = child.wait();
+    let report = drain.join().unwrap_or_default();
+    parse_codec_banner(&report)
 }
 
 /// A video id from a `YouTube` URL, when present (port of `youtube_id`):
@@ -1746,11 +2066,14 @@ mod tests {
         assert_eq!(roku_mime_for_media(&hls), "application/vnd.apple.mpegurl");
         let ts = effective_mime(Some("video/mp2t"), proxy_url);
         assert_eq!(ts, "video/mp2t");
-        // Without a probed type the URL guess is the fallback, and
-        // Roku's label for a probed type matches guessing from the
-        // original URL.
-        assert_eq!(effective_mime(None, proxy_url), "audio/mpeg");
-        assert_eq!(effective_mime(Some(""), proxy_url), "audio/mpeg");
+        // Without a probed type the fallback is the URL's
+        // extension evidence, and an opaque proxy path has none:
+        // the unknown source is treated as video-class, never
+        // audio (the old guess sent TV channels to receivers as
+        // sound alone). Roku's label for a probed type matches
+        // guessing from the original URL.
+        assert_eq!(effective_mime(None, proxy_url), "video/mp4");
+        assert_eq!(effective_mime(Some(""), proxy_url), "video/mp4");
         for original in [
             "http://x/list.m3u8",
             "http://x/movie.mkv",
@@ -1764,6 +2087,51 @@ mod tests {
                 "{original}"
             );
         }
+    }
+
+    #[test]
+    fn probe_decisions_follow_magic_then_headers() {
+        // Extensionless + probed video -> video type.
+        let ts_head = {
+            let mut head = vec![0_u8; 600];
+            for n in 0..4 {
+                head[n * 188] = 0x47;
+            }
+            head
+        };
+        let probed = probe_decision("http://x/stream", &ts_head, "audio/mpeg");
+        assert_eq!(probed.mime, "video/mp2t");
+        assert_eq!(probed.is_audio, Some(false));
+        assert!(probed.is_live);
+        // Extensionless + probed audio -> audio.
+        let probed = probe_decision("http://x/stream", b"ID3\x03\x00", "");
+        assert_eq!(probed.mime, "audio/mpeg");
+        assert_eq!(probed.is_audio, Some(true));
+        // Extensionless + no probe evidence -> video-class
+        // default, audio-ness unknown (regression: the old
+        // fallback called this audio/mpeg out of thin air).
+        let unknown = ProbedMedia::unknown("http://x/stream");
+        assert_eq!(unknown.mime, "video/mp4");
+        assert_eq!(unknown.is_audio, None);
+        assert_eq!(effective_mime(None, "http://x/stream"), "video/mp4");
+        // A known extension still speaks for itself.
+        assert_eq!(effective_mime(None, "http://x/song.mp3"), "audio/mpeg");
+        assert_eq!(
+            effective_mime(None, "http://x/movie.mkv"),
+            "video/x-matroska"
+        );
+        // A failed probe (no head, no Content-Type) is live, not
+        // VOD, and its audio-ness stays unknown.
+        let failed = probe_decision("http://x/stream", &[], "");
+        assert!(failed.is_live);
+        assert_eq!(failed.is_audio, None);
+        // Codec banner parse (Python `_probe_codecs`).
+        let banner = "Input #0, mpegts, from 'http://x':\n  Stream #0:0: Video: hevc (Main), yuv420p, 1920x1080\n  Stream #0:1(eng): Audio: aac (LC), 48000 Hz\n";
+        assert_eq!(
+            parse_codec_banner(banner),
+            (Some("hevc".to_string()), Some("aac".to_string()))
+        );
+        assert_eq!(parse_codec_banner(""), (None, None));
     }
 
     #[test]
