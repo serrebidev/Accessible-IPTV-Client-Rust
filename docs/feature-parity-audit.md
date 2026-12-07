@@ -1352,3 +1352,46 @@ Checked and not gaps: Python's start-at-100-percent volume fix (Rust never reads
 Scope sweep (2026-11-23): every function added in `6afe6014..a29ad9a3` outside tests and tools was mapped to an entry above. Folded in rather than listed: series padding (`dvr.series_padding_at`) into C1; subtitle-speech history reset on seek (`subtitle_pipeline.seeked`) into M2; reminder alert choice and source names (`programme_reminders`, `planning_ui`) into M4; start-at-problem-time seek (`_choose_recording_position`, `_apply_recording_seek`) into C7.
 
 The CI pin and the playlist goldens moved to `a29ad9a3` with this section; the goldens changed only in their revision headers.
+
+## Fourth-round audit (2026-12-06) — Python v1.152.14, issue #216
+
+Reference: Python `64efe0f` (v1.152.14); Rust v0.4.55 (ad11b4a) at audit
+time. The independent audit was reconciled with GitHub issue #216
+(Forgejo #112) and every finding was re-verified in source. Slice A
+closed the non-casting items and shipped as v0.4.56; evidence in
+docs/validation/0126-parity-216-slice-a.md.
+
+Closed by Slice A: bundled executable-relative FFmpeg in all three
+packages with release Verify steps; clustered short-stall recovery,
+unexpected VLC Stopped recovery and reason-specific cache growth;
+Continue Watching resolution through the stored Xtream locator with
+lazy off-thread recording lookup and stale-result drops; portable
+DVR/reminder discovery in the per-user store with collision
+reporting; the playlist parity pin moved to 64efe0f with reviewed
+fixtures plus Dispatcharr catch-up/EPG-retention fixtures; Windows
+Automatic UI language via the native lookup; unique translated help
+topics with a packaging gate; legacy subtitle encodings and the full
+named entity set; localized accessible names; POSIX directory sync
+on restore-apply; async backup export with same-destination race
+safety; reminder Open Channel on a worker; the updater handoff held
+while recordings/downloads run.
+
+Corrections recorded by this round: (1) Packaging formats stay
+deliberately portable (ZIP / tar.gz / DMG + minisign) per the
+2026-11-01 decision in validation 0084; the gap was the missing
+FFmpeg executable inside those formats, not the formats. (2)
+Durability: Rust file-level fsync before rename was already at
+parity everywhere; the only gap was the directory sync after rename
+on the backup restore-apply path, now matched at Python's POSIX
+scope. (3) The subtitle decoding note formerly marked pending is
+superseded: Rust now decodes legacy files in the UI language's
+codepage with the full named entity set; the recorded divergence is
+that Python detects with chardet while Rust selects by UI language.
+
+Still open after Slice A: Slice B — persistent Cast Connect with
+receiver-confirmed handoff and channel switching, Kodi
+discovery/dispatch, native Sonos, bounded media probing and the
+direct/remux/transcode ladder, frozen-receiver recovery, per-session
+MPV IPC subtitle consumer. Slice C — AirPlay/RAOP, tracked
+separately. Owner-heard NVDA acceptance and physical receivers
+remain separate evidence under ADR 0004, unchanged.
