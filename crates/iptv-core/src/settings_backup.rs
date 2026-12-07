@@ -621,7 +621,7 @@ fn staging_name(prefix: &str) -> String {
 /// directory, renamed over the destination. Two exports racing
 /// one destination each stage their own temp file, so neither
 /// rename can fail because the other writer's staging vanished
-/// (the Python concurrent-export baseline, WinError 5), and the
+/// (the Python concurrent-export baseline failure), and the
 /// destination always ends as one complete export.
 ///
 /// # Errors
