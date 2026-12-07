@@ -12777,12 +12777,18 @@ fn store_session_action(
         EngineAction::Reconnect(request, delay) => {
             {
                 let mut state = player.borrow_mut();
-                // A failure recovery grows the cache base by one
-                // second for the retry (P01; Dispatcharr live and
-                // the rollover path never grow).
+                // A recovery grows the cache base by one second
+                // only when its cause adjusts the buffer (P01;
+                // Python's per-reason `adjust_buffer`): prolonged
+                // buffering, choppy clusters, playback errors and
+                // AV stalls grow; no-media, unexpected stop/end
+                // and rollovers never do. Dispatcharr live never
+                // grows.
                 let live = request.live;
                 let dispatcharr = state.dispatcharr;
-                state.cache_plan.grow(dispatcharr, live);
+                if state.session.recovery_adjusts_buffer() {
+                    state.cache_plan.grow(dispatcharr, live);
+                }
                 state.reconnect_rollover = false;
                 state.pending_reconnect =
                     Some((state.session.generation(), now_ms() + delay, request));
@@ -16547,6 +16553,24 @@ fn poll_vlc_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, status: 
             }
             iptv_vlc::VlcState::Buffering => {
                 state.session.note_buffering(true, now_ms());
+            }
+            iptv_vlc::VlcState::Stopped => {
+                // An unsolicited Stopped after playback started
+                // is a failure and recovers through the session
+                // (Python's "stream stopped unexpectedly", no
+                // buffer adjustment). Before start confirmation
+                // the session ignores it: the startup deadline
+                // owns a load still in flight.
+                let action = state.session.on_event(EngineEvent::Stopped, now_ms());
+                if matches!(action, EngineAction::None) {
+                    return;
+                }
+                state.vlc_active = false;
+                drop(state);
+                store_session_action(player, persist, status, action);
+                let state = player.borrow();
+                player_status(status, persist, &state.session.announcement(), 3);
+                return;
             }
             iptv_vlc::VlcState::Ended | iptv_vlc::VlcState::Error => {
                 let ended = engine.state() == iptv_vlc::VlcState::Ended;
