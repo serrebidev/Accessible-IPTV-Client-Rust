@@ -928,6 +928,9 @@ pub enum EngineEvent {
     Stalled,
     Ended,
     Error(String),
+    /// The engine reported Stopped on its own (not a user stop:
+    /// a user stop clears the session's current request first).
+    Stopped,
 }
 
 /// What the session asks the engine to do next.
@@ -969,6 +972,18 @@ const STALL_LIMIT_MS: i64 = 10_000;
 /// Quiet this long resets the reconnect budget (Python
 /// `_reconnect_reset_window`).
 const BUDGET_RESET_MS: i64 = 120_000;
+/// A buffering episode shorter than this is not a choppy-playback
+/// episode (Python `_min_buffer_event_seconds`).
+const MIN_BUFFER_EVENT_MS: i64 = 1_250;
+/// Episodes inside this window count toward the choppy cluster
+/// (Python `_choppy_window_seconds`).
+const CHOPPY_WINDOW_MS: i64 = 60_000;
+/// Episodes in the window that trigger a choppy recovery
+/// (Python `_choppy_threshold`).
+const CHOPPY_THRESHOLD: usize = 4;
+/// Minimum gap between choppy recoveries (Python
+/// `_choppy_cooldown`).
+const CHOPPY_COOLDOWN_MS: i64 = 20_000;
 
 /// Backoff before reconnect `attempt` (1-based), Python's table:
 /// 0.4, 2, 4, 8, 8, 8 seconds.
@@ -1002,6 +1017,18 @@ pub struct PlaybackSession {
     last_error: Option<String>,
     stall_since_ms: Option<i64>,
     rollovers: u32,
+    /// End times of recent buffering episodes (Python
+    /// `_buffering_events`), for choppy-cluster detection.
+    buffer_events: std::collections::VecDeque<i64>,
+    /// A choppy recovery is owed on the next tick.
+    choppy_pending: bool,
+    /// Last choppy recovery time, for the cooldown (Python
+    /// `_last_adjust_ts`).
+    last_choppy_ms: Option<i64>,
+    /// Whether the most recent recovery adjusts the cache base
+    /// (Python's per-reason `adjust_buffer` flag on
+    /// `_schedule_restart`).
+    recovery_adjusts_buffer: bool,
 }
 
 impl Default for PlaybackSession {
@@ -1026,6 +1053,10 @@ impl PlaybackSession {
             last_error: None,
             stall_since_ms: None,
             rollovers: 0,
+            buffer_events: std::collections::VecDeque::new(),
+            choppy_pending: false,
+            last_choppy_ms: None,
+            recovery_adjusts_buffer: false,
         }
     }
 
@@ -1040,6 +1071,10 @@ impl PlaybackSession {
         self.last_error = None;
         self.stall_since_ms = None;
         self.rollovers = 0;
+        self.buffer_events.clear();
+        self.choppy_pending = false;
+        self.last_choppy_ms = None;
+        self.recovery_adjusts_buffer = false;
         self.state = SessionState::Opening;
         EngineAction::Load(request)
     }
@@ -1073,7 +1108,10 @@ impl PlaybackSession {
     }
 
     /// Engine buffering on/off (post-start prolonged buffering
-    /// earns a reconnect through `on_tick`).
+    /// earns a reconnect through `on_tick`). A finished episode
+    /// of at least 1.25 s joins the choppy-cluster record
+    /// (Python `_record_buffer_event`); reaching the cluster
+    /// threshold owes a recovery on the next tick.
     pub fn note_buffering(&mut self, buffering: bool, now_ms: i64) {
         if !self.played {
             return;
@@ -1082,9 +1120,45 @@ impl PlaybackSession {
             if self.stall_since_ms.is_none() {
                 self.stall_since_ms = Some(now_ms);
             }
-        } else {
-            self.stall_since_ms = None;
+        } else if let Some(since) = self.stall_since_ms.take() {
+            if now_ms - since >= MIN_BUFFER_EVENT_MS {
+                self.record_buffer_event(now_ms);
+            }
         }
+    }
+
+    /// Record one finished buffering episode and, when the
+    /// cluster threshold is met outside the cooldown, owe the
+    /// choppy recovery (Python `_maybe_handle_choppy`).
+    fn record_buffer_event(&mut self, now_ms: i64) {
+        while let Some(&first) = self.buffer_events.front() {
+            if now_ms - first > CHOPPY_WINDOW_MS {
+                self.buffer_events.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.buffer_events.push_back(now_ms);
+        if self.buffer_events.len() < CHOPPY_THRESHOLD {
+            return;
+        }
+        if let Some(last) = self.last_choppy_ms {
+            if now_ms - last < CHOPPY_COOLDOWN_MS {
+                return;
+            }
+        }
+        self.last_choppy_ms = Some(now_ms);
+        self.choppy_pending = true;
+    }
+
+    /// Whether the most recent recovery adjusts the cache base.
+    /// Python grows the buffer only for restarts scheduled with
+    /// `adjust_buffer=True` (prolonged buffering, choppy cluster,
+    /// playback error, AV stall) — never for no-media, unexpected
+    /// stop/end, or rollovers.
+    #[must_use]
+    pub const fn recovery_adjusts_buffer(&self) -> bool {
+        self.recovery_adjusts_buffer
     }
 
     pub fn on_event(&mut self, event: EngineEvent, now_ms: i64) -> EngineAction {
@@ -1107,16 +1181,28 @@ impl PlaybackSession {
                 self.rollovers = 0;
                 EngineAction::None
             }
-            EngineEvent::Stalled => self.recover(now_ms, "stream stopped unexpectedly"),
+            EngineEvent::Stalled => self.recover_inner(now_ms, "stream stopped unexpectedly", true),
             EngineEvent::Ended => {
                 if self.current.as_ref().is_some_and(|r| r.live) {
-                    self.recover(now_ms, "stream ended unexpectedly")
+                    self.recover_inner(now_ms, "stream ended unexpectedly", false)
                 } else {
                     self.state = SessionState::Ended;
                     EngineAction::None
                 }
             }
-            EngineEvent::Error(message) => self.recover(now_ms, &message),
+            EngineEvent::Error(message) => self.recover_inner(now_ms, &message, true),
+            EngineEvent::Stopped => {
+                // Python: an unsolicited Stopped after playback
+                // started restarts with no buffer adjustment. A
+                // Stopped before start confirmation belongs to
+                // the startup deadline, and a user stop already
+                // cleared the current request.
+                if self.played {
+                    self.recover_inner(now_ms, "stream stopped unexpectedly", false)
+                } else {
+                    EngineAction::None
+                }
+            }
         }
     }
 
@@ -1131,13 +1217,17 @@ impl PlaybackSession {
                 return self.give_up();
             }
             if now_ms - self.started_ms >= FIRST_START_TIMEOUT_MS {
-                return self.recover(now_ms, "no media received");
+                return self.recover_inner(now_ms, "no media received", false);
             }
         }
         if self.state == SessionState::Playing {
+            if self.choppy_pending {
+                self.choppy_pending = false;
+                return self.recover_inner(now_ms, "detected choppy playback", true);
+            }
             if let Some(since) = self.stall_since_ms {
                 if now_ms - since >= STALL_LIMIT_MS {
-                    return self.recover(now_ms, "prolonged buffering");
+                    return self.recover_inner(now_ms, "prolonged buffering", true);
                 }
             }
         }
@@ -1188,10 +1278,11 @@ impl PlaybackSession {
     /// One bounded recovery step, shared by every failure trigger:
     /// the startup deadline is never extended, the budget resets
     /// only after two quiet minutes, and giving up is final.
-    fn recover(&mut self, now_ms: i64, reason: &str) -> EngineAction {
+    fn recover_inner(&mut self, now_ms: i64, reason: &str, adjust_buffer: bool) -> EngineAction {
         let Some(request) = self.current.clone() else {
             return EngineAction::None;
         };
+        self.recovery_adjusts_buffer = adjust_buffer;
         self.last_error = Some(reason.to_string());
         if !self.played && now_ms - self.chosen_ms >= STARTUP_DEADLINE_MS {
             return self.give_up();
@@ -1209,6 +1300,8 @@ impl PlaybackSession {
         let delay = reconnect_delay_ms(self.attempts);
         self.started_ms = now_ms + delay;
         self.stall_since_ms = None;
+        self.buffer_events.clear();
+        self.choppy_pending = false;
         self.state = SessionState::Opening;
         EngineAction::Reconnect(request, delay)
     }
@@ -1741,6 +1834,116 @@ mod tests {
                 EngineAction::Reconnect(_, _)
             ));
         }
+    }
+
+    #[test]
+    fn four_short_stalls_in_a_minute_recover_once_with_adjustment() {
+        // Python's choppy cluster: episodes of at least 1.25 s,
+        // four inside 60 s, recover with buffer adjustment.
+        let mut session = PlaybackSession::new();
+        let request = PlaybackRequest::for_channel(&channel("http://live"), None);
+        session.play(request, 0);
+        session.on_event(EngineEvent::Started, 100);
+        let mut now = 1_000;
+        for episode in 0..4 {
+            session.note_buffering(true, now);
+            session.note_buffering(false, now + 2_000);
+            if episode < 3 {
+                assert!(matches!(session.on_tick(now + 2_100), EngineAction::None));
+            }
+            now += 10_000;
+        }
+        assert!(matches!(
+            session.on_tick(now),
+            EngineAction::Reconnect(_, _)
+        ));
+        assert!(session.recovery_adjusts_buffer());
+        // The recovery consumed the cluster: no second recovery.
+        session.on_event(EngineEvent::Started, now + 1_000);
+        assert!(matches!(session.on_tick(now + 2_000), EngineAction::None));
+    }
+
+    #[test]
+    fn short_episodes_under_the_minimum_do_not_cluster() {
+        let mut session = PlaybackSession::new();
+        let request = PlaybackRequest::for_channel(&channel("http://live"), None);
+        session.play(request, 0);
+        session.on_event(EngineEvent::Started, 100);
+        let mut now = 1_000;
+        for _ in 0..6 {
+            session.note_buffering(true, now);
+            session.note_buffering(false, now + 1_000);
+            now += 5_000;
+        }
+        assert!(matches!(session.on_tick(now), EngineAction::None));
+    }
+
+    #[test]
+    fn prolonged_buffering_recovery_adjusts_the_buffer() {
+        let mut session = PlaybackSession::new();
+        let request = PlaybackRequest::for_channel(&channel("http://live"), None);
+        session.play(request, 0);
+        session.on_event(EngineEvent::Started, 100);
+        session.note_buffering(true, 1_000);
+        assert!(matches!(
+            session.on_tick(11_000),
+            EngineAction::Reconnect(_, _)
+        ));
+        assert!(session.recovery_adjusts_buffer());
+    }
+
+    #[test]
+    fn unexpected_stop_recovers_without_buffer_adjustment() {
+        let mut session = PlaybackSession::new();
+        let request = PlaybackRequest::for_channel(&channel("http://live"), None);
+        session.play(request, 0);
+        session.on_event(EngineEvent::Started, 100);
+        assert!(matches!(
+            session.on_event(EngineEvent::Stopped, 5_000),
+            EngineAction::Reconnect(_, _)
+        ));
+        assert!(!session.recovery_adjusts_buffer());
+    }
+
+    #[test]
+    fn stopped_before_start_and_user_stop_do_not_recover() {
+        let mut session = PlaybackSession::new();
+        let request = PlaybackRequest::for_channel(&channel("http://live"), None);
+        session.play(request.clone(), 0);
+        // Before start confirmation the startup deadline owns it.
+        assert_eq!(
+            session.on_event(EngineEvent::Stopped, 5_000),
+            EngineAction::None
+        );
+        session.on_event(EngineEvent::Started, 6_000);
+        // A user stop clears the request; a late Stopped is inert.
+        session.stop();
+        assert_eq!(
+            session.on_event(EngineEvent::Stopped, 7_000),
+            EngineAction::None
+        );
+    }
+
+    #[test]
+    fn no_media_and_rollover_never_adjust_the_buffer() {
+        let mut session = PlaybackSession::new();
+        let request = PlaybackRequest::for_channel(&channel("http://live/1.ts"), None);
+        session.play(request, 0);
+        assert!(matches!(
+            session.on_tick(25_000),
+            EngineAction::Reconnect(_, _)
+        ));
+        assert!(!session.recovery_adjusts_buffer());
+
+        let mut session = PlaybackSession::new();
+        let request = PlaybackRequest::for_channel(&channel("http://live/1.ts"), None);
+        session.play(request, 0);
+        session.on_event(EngineEvent::Started, 100);
+        assert!(matches!(
+            session.note_rollover(5_000),
+            Some(EngineAction::Rollover(_, _))
+        ));
+        assert!(!session.recovery_adjusts_buffer());
     }
 
     #[test]

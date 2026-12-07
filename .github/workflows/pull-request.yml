@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: serrebi/Accessible-IPTV-Client
-          ref: a29ad9a3a48a41a09d8276e226e719e6d12bb07b
+          ref: 64efe0f2a4b12855d00b63e7246f5bc87a1a44e6
           path: python-reference
           fetch-depth: 1
 

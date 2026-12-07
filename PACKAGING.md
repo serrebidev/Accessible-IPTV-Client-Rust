@@ -29,6 +29,17 @@ data files at runtime:
   works with no VLC install; a system VLC is only a fallback.
   Added 2026-11-02 after the v0.3.2 package shipped without it
   and the built-in player could not start (validation 0048);
+- the bundled FFmpeg executable beside the binary (issue
+  #216): recording, archive downloads, catch-up captures, clips
+  and subtitle extraction resolve it through the iptv-core
+  ffmpeg resolver (beside the executable, then a `tools/`
+  subfolder beside it, then PATH), so they work on a clean
+  install with no system FFmpeg. Windows and macOS ship the
+  pinned eugeneware/ffmpeg-static b6.1.1 single-file builds
+  (SHA-256 pinned in the release workflow); Linux ships the
+  Debian ffmpeg with its rpath pointed at the bundled `lib/`.
+  The workflow executes each packaged copy with a scrubbed PATH
+  before upload;
 - `docs/help/*.md` — the English guide plus the 13 translated
   guides ported from the Python client (validation 0091), in the
   same one-file-per-language layout the guide loader probes.

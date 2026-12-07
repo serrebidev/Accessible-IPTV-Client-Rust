@@ -461,6 +461,109 @@ pub fn find_current(key: &str, items: &[Channel]) -> Option<Channel> {
     }
 }
 
+/// The outcome of resolving one bookmark through its stored
+/// Xtream locator (Python `resolve_current`): a provider error
+/// is a temporary failure, which the UI must not report as
+/// missing content.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LocatorResolution {
+    /// The provider confirmed the item; here is its fresh channel.
+    Found(Channel),
+    /// The provider answered and the item is not there.
+    Missing,
+    /// No locator, or not exactly one configured account matches
+    /// it: resolution cannot be attempted.
+    Unavailable,
+    /// The provider could not be reached or answered badly.
+    TemporaryFailure(String),
+}
+
+/// Resolve a bookmark that is absent from the loaded channels
+/// through its stored locator, using the already-configured
+/// Xtream accounts (Python `resolve_current`'s locator path).
+/// `clients` is `(provider_id, client, source_label)` per
+/// account. Worker-only: this performs provider HTTP.
+#[must_use]
+pub fn resolve_locator(
+    key: &str,
+    bookmark: &Bookmark,
+    clients: &[(&str, &crate::providers::XtreamClient, &str)],
+) -> LocatorResolution {
+    let Some(locator) = &bookmark.locator else {
+        return LocatorResolution::Unavailable;
+    };
+    let matching: Vec<&(&str, &crate::providers::XtreamClient, &str)> = clients
+        .iter()
+        .filter(|(provider_id, _, _)| {
+            let mut probe = Channel {
+                name: String::new(),
+                group: String::new(),
+                url: String::new(),
+                tvg_id: String::new(),
+                tvg_name: String::new(),
+                tvg_logo: String::new(),
+                unknown_attributes: std::collections::BTreeMap::new(),
+            };
+            probe
+                .unknown_attributes
+                .insert("provider-id".to_string(), (*provider_id).to_string());
+            source_key(&probe) == locator.source
+        })
+        .collect();
+    if matching.len() != 1 {
+        return LocatorResolution::Unavailable;
+    }
+    let (provider_id, client, source_label) = matching[0];
+    let items = if locator.kind == "episode" {
+        let Some(series) = &locator.series else {
+            return LocatorResolution::Unavailable;
+        };
+        crate::vod::xtream_series_episodes(client, series, provider_id, source_label)
+    } else {
+        crate::vod::xtream_movie_items(client, provider_id, source_label)
+    };
+    match items {
+        Ok(items) => {
+            let channels: Vec<Channel> =
+                items.into_iter().filter_map(|item| item.channel).collect();
+            match find_current(key, &channels) {
+                Some(channel) => LocatorResolution::Found(channel),
+                None => LocatorResolution::Missing,
+            }
+        }
+        Err(error) => LocatorResolution::TemporaryFailure(error),
+    }
+}
+
+/// Stale-result gate for lazy resume resolution, the cast-token
+/// pattern from the PR #56 port: every new request supersedes
+/// the previous one, and only the current token's completion
+/// may be applied.
+#[derive(Clone, Debug, Default)]
+pub struct ResumeResolveGate {
+    current: u64,
+}
+
+impl ResumeResolveGate {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Begin a request; returns its token and supersedes any
+    /// earlier request.
+    pub fn begin(&mut self) -> u64 {
+        self.current += 1;
+        self.current
+    }
+
+    /// Whether a completion carrying `token` is still current.
+    #[must_use]
+    pub const fn accept(&self, token: u64) -> bool {
+        token != 0 && token == self.current
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,6 +703,153 @@ mod tests {
         assert_eq!(entry.position_ms, 900_000);
         // Metadata refreshed from the current channel.
         assert_eq!(entry.title, "Film");
+    }
+
+    /// A synthetic Xtream server on loopback: answers the
+    /// `player_api` actions the resolver uses, from fixtures.
+    fn fixture_client(vod_streams: &str, series_info: &str) -> crate::providers::XtreamClient {
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let vod_streams = vod_streams.to_string();
+        let series_info = series_info.to_string();
+        std::thread::spawn(move || {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let mut request = Vec::new();
+                let mut byte = [0_u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    match stream.read(&mut byte) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => request.push(byte[0]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&request);
+                let body = if text.contains("get_series_info") {
+                    series_info.clone()
+                } else if text.contains("get_vod_categories") {
+                    r#"[{"category_id":"1","category_name":"Movies"}]"#.to_string()
+                } else {
+                    vod_streams.clone()
+                };
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            }
+        });
+        crate::providers::XtreamClient::new(crate::providers::XtreamConfig {
+            base_url: format!("http://127.0.0.1:{port}"),
+            username: "u".to_string(),
+            password: "p".to_string(),
+            ..crate::providers::XtreamConfig::default()
+        })
+    }
+
+    fn bookmark_for(channel: &Channel) -> (String, Bookmark) {
+        let (title, locator) = channel_metadata(channel);
+        (
+            item_key(channel),
+            Bookmark {
+                position_ms: 60_000,
+                length_ms: 3_600_000,
+                updated: 1,
+                title,
+                locator,
+            },
+        )
+    }
+
+    #[test]
+    fn locator_resolves_a_movie_absent_from_loaded_channels() {
+        // Simulated restart: the saved movie is not in the
+        // loaded catalogue; the locator fetches it fresh.
+        let saved = xtream_movie();
+        let (key, bookmark) = bookmark_for(&saved);
+        assert_eq!(find_current(&key, &[]), None);
+        let client = fixture_client(
+            r#"[{"stream_id":12345,"name":"Film","container_extension":"mp4","category_id":"1"}]"#,
+            "{}",
+        );
+        let clients = [("acct1", &client, "Fixture")];
+        match resolve_locator(&key, &bookmark, &clients) {
+            LocatorResolution::Found(channel) => {
+                assert_eq!(channel.name, "Film");
+                assert!(channel.url.ends_with("/12345.mp4"));
+            }
+            other => panic!("expected Found, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn locator_resolves_an_episode_absent_from_loaded_channels() {
+        let saved = channel(
+            &[
+                ("provider-type", "xtream"),
+                ("provider-id", "acct1"),
+                ("resume-type", "episode"),
+                ("resume-id", "777"),
+                ("series_id", "55"),
+            ],
+            "http://x/series/u/p/777.mp4",
+            "Pilot",
+        );
+        let (key, bookmark) = bookmark_for(&saved);
+        let client = fixture_client(
+            "[]",
+            r#"{"episodes":{"1":[{"id":"777","episode_num":1,"title":"Pilot","container_extension":"mp4"}]}}"#,
+        );
+        let clients = [("acct1", &client, "Fixture")];
+        match resolve_locator(&key, &bookmark, &clients) {
+            LocatorResolution::Found(channel) => {
+                assert!(channel.url.ends_with("/777.mp4"));
+            }
+            other => panic!("expected Found, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn locator_provider_failure_is_temporary_not_missing() {
+        let saved = xtream_movie();
+        let (key, bookmark) = bookmark_for(&saved);
+        // Nothing listens on port 1: a connection failure.
+        let client = crate::providers::XtreamClient::new(crate::providers::XtreamConfig {
+            base_url: "http://127.0.0.1:1".to_string(),
+            username: "u".to_string(),
+            password: "p".to_string(),
+            ..crate::providers::XtreamConfig::default()
+        });
+        let clients = [("acct1", &client, "Fixture")];
+        assert!(matches!(
+            resolve_locator(&key, &bookmark, &clients),
+            LocatorResolution::TemporaryFailure(_)
+        ));
+        // An answering provider without the movie: Missing.
+        let client = fixture_client("[]", "{}");
+        let clients = [("acct1", &client, "Fixture")];
+        assert_eq!(
+            resolve_locator(&key, &bookmark, &clients),
+            LocatorResolution::Missing
+        );
+        // No configured account for the locator: Unavailable.
+        assert_eq!(
+            resolve_locator(&key, &bookmark, &[]),
+            LocatorResolution::Unavailable
+        );
+    }
+
+    #[test]
+    fn resolve_gate_drops_stale_completions() {
+        let mut gate = ResumeResolveGate::new();
+        let first = gate.begin();
+        let second = gate.begin();
+        assert!(!gate.accept(first));
+        assert!(gate.accept(second));
+        assert!(!gate.accept(0));
     }
 
     #[test]

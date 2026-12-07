@@ -2134,14 +2134,71 @@ fn stalker_resolution_request(
     Some((provider_id, channel.unknown_attributes))
 }
 
-/// The schedule store path: beside the loaded config file, which is
-/// the reference's user config dir (`scheduled_recordings.json`).
+/// Where the schedule store was found, and whether a second,
+/// different store also exists (Python keeps the schedule in the
+/// per-user config dir even for portable settings; a portable
+/// Rust install may also have written one beside its config).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScheduleDiscovery {
+    /// The store to load and save.
+    pub path: PathBuf,
+    /// The other store, when both exist and differ: neither is
+    /// overwritten; the collision is for the app to surface.
+    pub alternate: Option<PathBuf>,
+}
+
+/// Discover one store file (`scheduled_recordings.json` or
+/// `programme-reminders.json`) across the per-user directory and
+/// the loaded config file's directory (Python
+/// `get_dvr_schedule_path` always uses the per-user directory).
+#[must_use]
+pub fn discover_store(config_file: &Path, user_dir: &Path, file_name: &str) -> ScheduleDiscovery {
+    let per_user = user_dir.join(file_name);
+    let beside = config_file
+        .parent()
+        .map_or_else(|| PathBuf::from(file_name), |parent| parent.join(file_name));
+    if per_user == beside {
+        return ScheduleDiscovery {
+            path: per_user,
+            alternate: None,
+        };
+    }
+    match (per_user.is_file(), beside.is_file()) {
+        (true, true) => {
+            crate::applog::warn(
+                "dvr",
+                &format!(
+                    "Two {file_name} stores exist ({} and {}); using the per-user one and leaving the other untouched.",
+                    per_user.display(),
+                    beside.display()
+                ),
+            );
+            ScheduleDiscovery {
+                path: per_user,
+                alternate: Some(beside),
+            }
+        }
+        (false, true) => ScheduleDiscovery {
+            path: beside,
+            alternate: None,
+        },
+        _ => ScheduleDiscovery {
+            path: per_user,
+            alternate: None,
+        },
+    }
+}
+
+/// The schedule store path: discovered, preferring the per-user
+/// store Python uses (`scheduled_recordings.json`).
 #[must_use]
 pub fn schedule_path(config_file: &Path) -> PathBuf {
-    config_file.parent().map_or_else(
-        || PathBuf::from("scheduled_recordings.json"),
-        |p| p.join("scheduled_recordings.json"),
+    discover_store(
+        config_file,
+        &crate::config::user_config_dir(),
+        "scheduled_recordings.json",
     )
+    .path
 }
 
 /// A channel snapshot value as text: strings as themselves, numbers
@@ -2346,6 +2403,91 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn store_discovery_prefers_the_per_user_store() {
+        let root = temp_dir("discover-user");
+        let user = root.join("user");
+        let portable = root.join("portable");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&portable).unwrap();
+        std::fs::write(user.join("scheduled_recordings.json"), "[]").unwrap();
+        let found = discover_store(
+            &portable.join("iptvclient.conf"),
+            &user,
+            "scheduled_recordings.json",
+        );
+        assert_eq!(found.path, user.join("scheduled_recordings.json"));
+        assert_eq!(found.alternate, None);
+    }
+
+    #[test]
+    fn store_discovery_uses_a_portable_only_store() {
+        let root = temp_dir("discover-portable");
+        let user = root.join("user");
+        let portable = root.join("portable");
+        std::fs::create_dir_all(&portable).unwrap();
+        std::fs::write(portable.join("scheduled_recordings.json"), "[]").unwrap();
+        let found = discover_store(
+            &portable.join("iptvclient.conf"),
+            &user,
+            "scheduled_recordings.json",
+        );
+        assert_eq!(found.path, portable.join("scheduled_recordings.json"));
+        assert_eq!(found.alternate, None);
+    }
+
+    #[test]
+    fn store_discovery_reports_a_collision_and_modifies_neither() {
+        let root = temp_dir("discover-collision");
+        let user = root.join("user");
+        let portable = root.join("portable");
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&portable).unwrap();
+        std::fs::write(user.join("scheduled_recordings.json"), "user").unwrap();
+        std::fs::write(portable.join("scheduled_recordings.json"), "portable").unwrap();
+        let found = discover_store(
+            &portable.join("iptvclient.conf"),
+            &user,
+            "scheduled_recordings.json",
+        );
+        assert_eq!(found.path, user.join("scheduled_recordings.json"));
+        assert_eq!(
+            found.alternate,
+            Some(portable.join("scheduled_recordings.json"))
+        );
+        assert_eq!(
+            std::fs::read_to_string(user.join("scheduled_recordings.json")).unwrap(),
+            "user"
+        );
+        assert_eq!(
+            std::fs::read_to_string(portable.join("scheduled_recordings.json")).unwrap(),
+            "portable"
+        );
+    }
+
+    #[test]
+    fn store_discovery_defaults_to_the_per_user_path() {
+        let root = temp_dir("discover-none");
+        let user = root.join("user");
+        let portable = root.join("portable");
+        let found = discover_store(
+            &portable.join("iptvclient.conf"),
+            &user,
+            "scheduled_recordings.json",
+        );
+        assert_eq!(found.path, user.join("scheduled_recordings.json"));
+        assert_eq!(found.alternate, None);
+        // Same directory for config and user store: never a collision.
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("scheduled_recordings.json"), "[]").unwrap();
+        let found = discover_store(
+            &user.join("iptvclient.conf"),
+            &user,
+            "scheduled_recordings.json",
+        );
+        assert_eq!(found.alternate, None);
     }
 
     fn corrupt_copies(dir: &Path) -> Vec<PathBuf> {

@@ -922,6 +922,38 @@ mod tests {
     }
 
     #[test]
+    fn dispatcharr_xc_tagged_channel_offers_catchup_plain_one_does_not() {
+        // Dispatcharr's merged M3U change: catch-up is
+        // advertised only when the emitted URL supports XC
+        // rewriting. The tagged channel carries catchup="xc"
+        // and an Xtream-shaped live URL; the plain channel
+        // carries no catch-up attributes and must not offer it.
+        let text = "#EXTM3U catchup-timezone=\"UTC\"\n\
+            #EXTINF:-1 tvg-id=\"xc1\" catchup=\"xc\" catchup-days=\"3\",XC One\n\
+            http://example.com/live/user/pass/123.ts\n\
+            #EXTINF:-1 tvg-id=\"plain1\",Plain One\n\
+            http://example.com/stream/plain.m3u8\n";
+        let channels = crate::parse_m3u(text);
+        assert_eq!(channels.len(), 2);
+        let (xc, plain) = (&channels[0], &channels[1]);
+        assert!(channel_has_catchup(xc));
+        assert!(!channel_has_catchup(plain));
+        // A past programme resolves to a timeshift URL on the
+        // XC channel and is refused on the plain one.
+        let now = 1_780_000_000_i64;
+        match resolve_show_url(xc, now - 7_200, now - 3_600, now) {
+            Ok(ShowResolution::Catchup(url)) => {
+                assert!(url.contains("/timeshift/"), "{url}");
+            }
+            other => panic!("expected a catch-up resolution, got {other:?}"),
+        }
+        assert_eq!(
+            resolve_show_url(plain, now - 7_200, now - 3_600, now).unwrap_err(),
+            "This channel does not provide catch-up streaming."
+        );
+    }
+
+    #[test]
     fn xtream_timeshift_from_live_url() {
         let ch = channel(
             "http://example.com:8080/live/user/pass/123.ts",

@@ -5463,3 +5463,114 @@ msgstr "å·²å¯¼å¥ {total} ä¸ªæ¥æºä¸­ç {loaded} ä¸�
 
 msgid "No usable download file was created.\n{path}"
 msgstr "未生成可用的下载文件。\n{path}"
+
+msgid "Accessible IPTV Client"
+msgstr ""
+
+msgid "Back"
+msgstr ""
+
+msgid "Cancel this recording"
+msgstr ""
+
+msgid "Cast devices"
+msgstr ""
+
+msgid "Cast status"
+msgstr ""
+
+msgid "Channel EPG"
+msgstr ""
+
+msgid "Conflict details"
+msgstr ""
+
+msgid "Current subtitle"
+msgstr ""
+
+msgid "Dialog status"
+msgstr ""
+
+msgid "EPG sources"
+msgstr ""
+
+msgid "EPG status"
+msgstr ""
+
+msgid "Find in guide"
+msgstr ""
+
+msgid "Guide status"
+msgstr ""
+
+msgid "Item details"
+msgstr ""
+
+msgid "Keep watching and wait"
+msgstr ""
+
+msgid "Load subtitles"
+msgstr ""
+
+msgid "Manager status"
+msgstr ""
+
+msgid "Pause or resume"
+msgstr ""
+
+msgid "Play on device"
+msgstr ""
+
+msgid "Play or open selected item"
+msgstr ""
+
+msgid "Playback position"
+msgstr ""
+
+msgid "Playlist status"
+msgstr ""
+
+msgid "Playlists"
+msgstr ""
+
+msgid "Refresh devices"
+msgstr ""
+
+msgid "Reminder details"
+msgstr ""
+
+msgid "Resolve recording conflict"
+msgstr ""
+
+msgid "Search VOD"
+msgstr ""
+
+msgid "Search channels"
+msgstr ""
+
+msgid "Seek"
+msgstr ""
+
+msgid "Show older releases"
+msgstr ""
+
+msgid "Stop casting"
+msgstr ""
+
+msgid "Stop playback and record"
+msgstr ""
+
+msgid "Table of contents"
+msgstr ""
+
+msgid "VOD groups"
+msgstr ""
+
+msgid "VOD items"
+msgstr ""
+
+msgid "VOD status"
+msgstr ""
+
+msgid "Video"
+msgstr ""

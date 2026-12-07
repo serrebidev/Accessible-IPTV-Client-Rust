@@ -66,7 +66,7 @@ jobs:
             libgtk-3-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
             libwebkit2gtk-4.1-dev libsecret-1-dev libnotify-dev libsdl2-dev \
             libjpeg-dev libtiff-dev clang libclang-dev pkg-config gettext \
-            libvlc5 libvlccore9 vlc-plugin-base
+            libvlc5 libvlccore9 vlc-plugin-base ffmpeg
           ! pkg-config --exists gstreamer-player-1.0
 
       - uses: actions/checkout@v7
@@ -127,6 +127,12 @@ jobs:
           key: ${{ matrix.name }}-${{ matrix.container || 'host' }}
           env-vars: "CARGO CC CFLAGS CXX CMAKE RUST ImageOS ImageVersion"
 
+      # The guides are platform-independent files, so one leg
+      # gates them for all three packages.
+      - name: Help topic gate (macOS)
+        if: runner.os == macOS
+        run: python3 tools/check-help-topics.py
+
       - name: Gates
         run: |
           cargo fmt --all --check
@@ -175,6 +181,38 @@ jobs:
           cp -a /tmp/vlcapp/VLC.app/Contents/MacOS/plugins/. bundle/plugins/
           diskutil eject /tmp/vlcapp
 
+      # Bundle FFmpeg beside the binary (issue #216): recording,
+      # archive downloads, clips and subtitle extraction resolve it
+      # through the iptv-core ffmpeg resolver (beside the executable
+      # first), so a clean install needs no system FFmpeg. Windows
+      # and macOS use the pinned eugeneware/ffmpeg-static release
+      # b6.1.1 (single-file static builds, SHA-256 pinned below);
+      # Linux copies the Debian ffmpeg, and the package step points
+      # its rpath at the bundled lib/ once bundle-deps has run.
+      - name: Bundle FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force bundle | Out-Null
+          Invoke-WebRequest -UseBasicParsing "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64" -OutFile bundle/ffmpeg.exe
+          $hash = (Get-FileHash bundle/ffmpeg.exe -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "04e1307997530f9cf2fe35cba2ca7e8875ca91da02f89d6c7243df819c94ad00") { throw "ffmpeg.exe checksum mismatch: $hash" }
+
+      - name: Bundle FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p bundle
+          curl -sL -o bundle/ffmpeg "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64"
+          echo "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584  bundle/ffmpeg" | shasum -a 256 -c
+          chmod +x bundle/ffmpeg
+
+      - name: Bundle FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p bundle
+          cp /usr/bin/ffmpeg bundle/ffmpeg
+          chmod +x bundle/ffmpeg
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -186,6 +224,7 @@ jobs:
           Copy-Item "docs/help" "$stage/docs/help" -Recurse
           Copy-Item "bundle/libvlc.dll", "bundle/libvlccore.dll" $stage
           Copy-Item "bundle/plugins" "$stage/plugins" -Recurse
+          Copy-Item "bundle/ffmpeg.exe" $stage
           Compress-Archive -Path "$stage/*" -DestinationPath "accessible-iptv-client.zip"
 
       - name: Package (Linux)
@@ -202,6 +241,9 @@ jobs:
           # them in lib/ (tools/linux/bundle-deps.sh says what stays
           # with the host).
           bash tools/linux/bundle-deps.sh "$stage" lib "$stage/libvlc.so.5" "$stage/libvlccore.so.9" "$stage/plugins"
+          # The copied Debian ffmpeg finds its libraries in the
+          # bundled lib/ the same way the app finds libVLC.
+          patchelf --set-rpath '$ORIGIN/lib' "$stage/ffmpeg"
           if readelf -d "$stage/${{ matrix.binary }}" | grep -E 'lib(gstplayer|jpeg|tiff)'; then
             echo "iptv-app links a library that is not on every distribution" >&2
             exit 1
@@ -218,6 +260,38 @@ jobs:
           cp -R docs/help "$stage/docs/help"
           cp -a bundle/. "$stage/"
           diskutil image create from --volumeName "Accessible IPTV Client" --format UDZO "$stage" accessible-iptv-client.dmg
+
+      # Prove the packaged FFmpeg runs with no system FFmpeg
+      # reachable (issue #216): the copy at the resolver's bundled
+      # position is executed with a scrubbed PATH before upload.
+      - name: Verify bundled FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.tag || github.ref_name }}"
+          $stage = "accessible-iptv-client-$tag-${{ matrix.asset_suffix }}"
+          if (-not (Test-Path "$stage/ffmpeg.exe")) { throw "ffmpeg.exe missing from the package" }
+          $saved = $env:Path
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$stage/ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw "bundled ffmpeg.exe did not run" }
+          $env:Path = $saved
+
+      - name: Verify bundled FFmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          stage="accessible-iptv-client-${tag}-${{ matrix.asset_suffix }}"
+          test -x "$stage/ffmpeg"
+          env -i "$stage/ffmpeg" -hide_banner -version | head -1
+
+      - name: Verify bundled FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          tag="${{ inputs.tag || github.ref_name }}"
+          stage="accessible-iptv-client-${tag}-${{ matrix.asset_suffix }}"
+          test -x "$stage/ffmpeg"
+          env -i "$stage/ffmpeg" -hide_banner -version | head -1
 
       - name: Upload package
         uses: actions/upload-artifact@v7

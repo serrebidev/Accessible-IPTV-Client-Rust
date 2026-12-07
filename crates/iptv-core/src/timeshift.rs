@@ -983,7 +983,7 @@ pub fn clip_manifest(rows: &[Segment]) -> Result<String, ClipError> {
 #[must_use]
 pub fn clip_ffmpeg_args(manifest: &str, output: &str) -> Vec<String> {
     vec![
-        "ffmpeg".to_string(),
+        crate::ffmpeg::ffmpeg_path(),
         "-nostdin".to_string(),
         "-hide_banner".to_string(),
         "-loglevel".to_string(),
@@ -1491,6 +1491,10 @@ mod tests {
             u64::MAX
         ));
         let args = clip_ffmpeg_args("index.m3u8", "out.ts");
+        // The program name is the resolved FFmpeg path (issue
+        // #216: the bundled copy beside the app wins over PATH);
+        // every argument after it matches Python exactly.
+        assert_eq!(args[0], crate::ffmpeg::ffmpeg_path());
         let expected: Vec<String> = [
             "ffmpeg",
             "-nostdin",
@@ -1513,7 +1517,7 @@ mod tests {
         .iter()
         .map(ToString::to_string)
         .collect();
-        assert_eq!(args, expected);
+        assert_eq!(args[1..], expected[1..]);
         assert_eq!(
             ClipError::NoSpace.to_string(),
             "There is not enough free space to save the buffered programme."

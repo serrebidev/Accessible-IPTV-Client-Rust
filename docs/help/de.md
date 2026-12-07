@@ -488,3 +488,19 @@ Hilfe > Über… zeigt die laufende Version und verlinkt beides. Bei einem Probl
 Kann der Browser den Bericht nicht öffnen, wählen Sie „Erneut versuchen“ oder kopieren Sie Titel und Beschreibung mit „Bericht kopieren“.
 
 Hilfe > Problem melden fragt nach einem einzeiligen Titel und einer Beschreibung, was Sie getan haben, was passiert ist und was Sie erwartet haben, und öffnet dann die Problemseite in Ihrem Browser mit beiden Angaben und der Programmversion. Melden Sie sich dort an und drücken Sie „Erstellen“, um sie zu senden; der letzte Schritt ist Ihrer, weil die Seite Ihr eigenes Konto braucht. Wenn der Browser den Bericht nicht öffnen kann, wählen Sie **Erneut versuchen** oder **Bericht kopieren**, um Titel und Beschreibung zu behalten, statt sie zu verlieren.
+
+## Persönliche Werkzeuge {#personal-tools}
+
+Wählen Sie in einer benannten Favoritenliste einen fehlenden Kanal und „Fehlenden Kanal neu zuordnen“. Suchen Sie den Ersatzkanal und bestätigen Sie die Auswahl. Der Listenplatz bleibt erhalten.
+
+Ansicht > Benachrichtigungsverlauf hält die letzten 200 eingereihten Benachrichtigungen der aktuellen Sitzung bereit. Wählen Sie einen Eintrag für Details; Aktualisieren erneuert die Liste, Details kopieren kopiert den Text. Erkennbare Zugangsdaten in URLs und entsprechenden Textzeilen werden im Verlauf und beim Kopieren verdeckt. Beliebige Nachrichten können trotzdem private Angaben enthalten. Verlauf löschen verlangt Bestätigung. Beim Beenden geht der Verlauf verloren; vorhandene Protokolldateien bleiben unverändert.
+
+Das Speichern von Erinnerungen und Suchverläufen sowie Verschlüsselung und Dateizugriffe bei Sicherungen laufen im Hintergrund. Fehlgeschlagene Schreibvorgänge erhalten die alten Daten. Ungültige Erinnerungs- oder Aufnahmestatus-Einträge werden erst nach Sicherung der Originaldatei übersprungen; schlägt die Sicherung fehl, werden Änderungen gesperrt. Aufnahmeindizes haben eine gemeinsame Lese-/Schreibgrößenbegrenzung; übergroße Ersatzdateien überschreiben den bisherigen Index nicht.
+
+- Ansicht > Favoritenlisten verwaltet bis zu 50 benannte Listen mit je 2000 Sendern neben den bisherigen Favoriten. Wählen Sie vor dem Öffnen den hinzuzufügenden Sender. Nach oben/unten oder Ctrl+Up/Down ändert die Reihenfolge. Fehlende Sender bleiben erhalten, sind aber erst nach ihrer Rückkehr abspielbar.
+
+## Gespeicherte Programmsuchen {#saved-programme-searches}
+
+Lassen Sie die Anwendung für geplante Aufnahmen, Erinnerungen und Suchmeldungen geöffnet. Erinnerungen und Suchmeldungen wecken keinen schlafenden Computer. Geplante Aufnahmen können unter Windows einen Weckzeitgeber anfordern, wenn die unter Geplante Aufnahmen beschriebene Option aktiviert ist.
+
+- Ansicht > Gespeicherte Programmsuchen speichert bis zu 30 Titel- oder Beschreibungssuchen für alle Sender, den gewählten Sender oder eine Momentaufnahme einer Favoritenliste. Nach Guide-Importen und alle 15 Minuten werden die nächsten 14 Tage durchsucht. Pro Suche erscheinen höchstens 500 Treffer; schränken Sie längere Listen ein. Ansageeinstellungen steuern neue Treffer. Ergebnisse können Erinnerungen oder Aufnahmen anlegen.

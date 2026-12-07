@@ -488,3 +488,19 @@ Aiuto > Informazioni… mostra la versione in uso e collega entrambi. Quando si 
 Se il browser non apre la segnalazione, riprovare o scegliere «Copia segnalazione» per copiare il titolo e la descrizione.
 
 Aiuto > Segnala un problema chiede un titolo di una riga e una descrizione di cosa hai fatto, cosa è successo e cosa ti aspettavi, poi apre la pagina dei problemi nel browser con entrambi i testi e la versione del programma. Accedi lì e premi Crea per inviarla; l'ultimo passaggio è tuo perché la pagina richiede il tuo account. Se il browser non riesce ad aprire la segnalazione, scegli **Riprova** o **Copia segnalazione** per conservare titolo e descrizione invece di perderli.
+
+## Strumenti personali {#personal-tools}
+
+In un elenco di preferiti con nome, selezionare un canale non disponibile e scegliere Riassocia il canale non disponibile. Cercare il sostituto e confermare la scelta. La posizione nell’elenco viene mantenuta.
+
+Visualizza > Cronologia notifiche conserva le ultime 200 notifiche accodate nella sessione corrente. Selezionare una voce per leggerne i Dettagli; Aggiorna ricarica l’elenco e Copia dettagli copia il testo. Le credenziali riconoscibili negli URL e nelle righe di autenticazione sono mascherate nella cronologia e nel testo copiato. Ciò non garantisce che qualsiasi messaggio sia privo di dati privati. Cancella cronologia richiede conferma. La cronologia scompare alla chiusura; i file di registro esistenti restano invariati.
+
+Il salvataggio di promemoria e cronologia delle ricerche, la cifratura dei backup e le relative operazioni sui file avvengono in background. Un errore di scrittura conserva i dati precedenti. Le voci con stato non valido vengono ignorate dopo aver conservato il file originale; se ciò non riesce, le modifiche vengono bloccate. L’indice delle registrazioni ha lo stesso limite di dimensione in lettura e scrittura; un sostituto troppo grande non sovrascrive quello precedente.
+
+- Visualizza > Elenchi di preferiti gestisce fino a 50 elenchi con nome e 2000 canali ciascuno, separati dai preferiti originali. Seleziona un canale prima di aprire la finestra per aggiungerlo. Sposta su/giù o Ctrl+Up/Down cambia l'ordine. I canali mancanti restano elencati ma non vengono riprodotti finché non tornano disponibili.
+
+## Ricerche programmi salvate {#saved-programme-searches}
+
+Lasciare l’applicazione aperta per registrazioni programmate, promemoria e avvisi delle ricerche salvate. Promemoria e avvisi di ricerca non riattivano il computer. Le registrazioni possono richiedere un timer di riattivazione in Windows se è abilitata l’opzione descritta in Registrazioni programmate.
+
+- Visualizza > Ricerche programmi salvate conserva fino a 30 ricerche nei titoli o nelle descrizioni, su tutti i canali, quello selezionato o una copia dei canali di un elenco di preferiti. Dopo gli import della guida e ogni 15 minuti esamina i prossimi 14 giorni. Mostra fino a 500 risultati per ricerca; restringi quelle troncate. Le impostazioni degli annunci regolano i nuovi risultati, dai quali puoi creare promemoria o registrazioni.

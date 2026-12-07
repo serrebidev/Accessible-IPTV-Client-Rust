@@ -487,3 +487,19 @@ Yardım > Hakkında..., kullandığınız sürümü gösterir ve ikisine de bağ
 Tarayıcı bildirimi açamazsa yeniden deneyebilir veya bildirimi kopyalayarak başlığı ve açıklamayı saklayabilirsiniz.
 
 Yardım > Sorun Bildir, tek satırlık bir başlık ve ne yaptığınızı, ne olduğunu ve ne beklediğinizi anlatan bir açıklama ister; sonra tarayıcınızda sorun sayfasını her iki metin ve program sürümüyle açar. Orada oturum açın ve göndermek için Oluştur'a basın; son adım sizindir çünkü sayfa kendi hesabınızı gerektirir. Tarayıcı raporu açamazsa, başlık ve açıklamayı kaybetmek yerine **Yeniden Dene** ya da **Raporu Kopyala** seçeneğini seçin.
+
+## Kişisel araçlar {#personal-tools}
+
+Adlandırılmış bir sık kullanılanlar listesinde kullanılamayan kanalı seçip Kullanılamayan Kanalı Yeniden Eşleştir komutunu kullanın. Yerine kullanacağınız kanalı arayıp seçimi onaylayın. Kanalın listedeki yeri korunur.
+
+Görünüm > Bildirim Geçmişi, geçerli oturumda kuyruğa alınan son 200 bildirimi tutar. Ayrıntıları okumak için bir girdi seçin; Yenile listeyi günceller, Ayrıntıları Kopyala metni kopyalar. URL'lerde ve kimlik doğrulama satırlarında tanınabilen giriş bilgileri geçmişte ve kopyalanan metinde gizlenir. Bu, herhangi bir iletinin özel bilgi içermediğini garanti etmez. Geçmişi Temizle onay ister. Uygulama kapanınca geçmiş silinir; mevcut günlük dosyaları değişmez.
+
+Hatırlatma ve arama geçmişi yazımları, yedek şifreleme ve dosya işlemleri arka planda çalışır. Başarısız yazımlarda önceki veriler korunur. Geçersiz durumlu girdiler özgün dosya korunduktan sonra atlanır; koruma başarısızsa değişiklikler engellenir. Kayıt dizininin okuma ve yazma boyut sınırı aynıdır; fazla büyük bir yenisi öncekinin üzerine yazmaz.
+
+- Görünüm > Favori Listeleri, mevcut favorilerden ayrı olarak her biri 2000 kanallı en fazla 50 adlı listeyi yönetir. Eklemek için pencereyi açmadan önce kanalı seçin. Yukarı/Aşağı Taşı veya Ctrl+Up/Down sıralamayı değiştirir. Eksik kanallar listede kalır ancak yeniden kullanılabilir olana kadar oynatılamaz.
+
+## Kayıtlı Program Aramaları {#saved-programme-searches}
+
+Zamanlanmış kayıtlar, hatırlatıcılar ve kayıtlı arama bildirimleri için uygulamayı açık tutun. Hatırlatıcılar ve arama bildirimleri uyuyan bilgisayarı uyandırmaz. Zamanlanmış Kayıtlar bölümündeki seçenek açıksa kayıtlar Windows'ta uyandırma zamanlayıcısı isteyebilir.
+
+- Görünüm > Kayıtlı Program Aramaları tüm kanallarda, seçili kanalda veya bir favori listesinin o anki kanallarında başlık ya da açıklama arayan en fazla 30 arama saklar. Rehber içe aktarıldıktan sonra ve her 15 dakikada bir gelecek 14 gün aranır. Arama başına en fazla 500 sonuç gösterilir; kesilen aramaları daraltın. Yeni sonuçlar duyuru ayarlarına göre bildirilir. Sonuçlardan hatırlatıcı veya kayıt oluşturabilirsiniz.

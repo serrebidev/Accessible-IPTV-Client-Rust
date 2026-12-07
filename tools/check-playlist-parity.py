@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Dict, List
 
-REVISION = "a29ad9a3a48a41a09d8276e226e719e6d12bb07b"
+REVISION = "64efe0f2a4b12855d00b63e7246f5bc87a1a44e6"
 FIXTURES = Path(__file__).resolve().parents[1] / "crates/iptv-core/tests/fixtures"
 SOURCES = ("local.m3u", "recovery.m3u", "empty.m3u", "invalid-utf8.m3u")
 QUERIES = ("", "c", " CAT ", "news", "missing", "映画")

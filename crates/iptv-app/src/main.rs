@@ -136,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_title("Accessible IPTV Client")
             .with_size(Size::new(800, 600))
             .build();
-        frame.set_accessibility_label("Accessible IPTV Client");
+        frame.set_accessibility_label(&tr("Accessible IPTV Client"));
 
         let panel = Panel::builder(&frame).build();
         let (scope_label, scope_choice) = scope_controls(panel);
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let search = TextCtrl::builder(&panel)
             .with_style(TextCtrlStyle::ProcessEnter)
             .build();
-        search.set_accessibility_label("Search channels");
+        search.set_accessibility_label(&tr("Search channels"));
         // Keep the label immediately before the list for native MSW accessible naming.
         let label = StaticText::builder(&panel).with_label("Channels").build();
         let list = ListCtrl::builder(&panel)
@@ -158,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     | ListCtrlStyle::Virtual,
             )
             .build();
-        list.set_accessibility_label("Channels");
+        list.set_accessibility_label(&tr("Channels"));
         list.set_accessibility_description("No playlist loaded. Channel list is empty.");
         list.insert_column(0, "Channels", ListColumnFormat::Left, 640);
         // ListCtrl does not implement WindowEvents in wxDragon 0.9.24.
@@ -195,7 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
             .with_value("No playlist loaded. Channel list is empty.")
             .build();
-        details.set_accessibility_label("Playlist status");
+        details.set_accessibility_label(&tr("Playlist status"));
         // Python's main window has no visible status field: the
         // status text rides the frame status bar and the live
         // region. Both carriers exist but stay hidden, exactly
@@ -291,11 +291,11 @@ fn info_panels(panel: Panel) -> (TextCtrl, TextCtrl) {
     let episode_description = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    episode_description.set_accessibility_label("Episode description");
+    episode_description.set_accessibility_label(&tr("Episode description"));
     let stream_url = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    stream_url.set_accessibility_label("Stream URL");
+    stream_url.set_accessibility_label(&tr("Stream URL"));
     (episode_description, stream_url)
 }
 
@@ -306,7 +306,7 @@ fn scope_controls(panel: Panel) -> (StaticText, Choice) {
         .with_label("Playlist &view")
         .build();
     let choice = Choice::builder(&panel).build();
-    choice.set_accessibility_label("Playlist view");
+    choice.set_accessibility_label(&tr("Playlist view"));
     choice.append("All playlists");
     choice.set_selection(0);
     (label, choice)
@@ -700,6 +700,31 @@ struct Wiring {
     search_status: Rc<RefCell<String>>,
     search_outcome: Arc<Mutex<Option<ScanOutcome>>>,
     search_pending: Rc<std::cell::Cell<bool>>,
+    /// A finished background settings export's outcome (the
+    /// destination path on success), drained by the
+    /// housekeeping tick; the export's crypto and file write
+    /// run on a worker thread (Python's `start_operation`
+    /// backup flow), never in the menu callback.
+    backup_export_outcome: Arc<Mutex<Option<Result<String, String>>>>,
+    /// An export is in flight; a second export request is
+    /// refused politely instead of racing the first.
+    backup_export_pending: Rc<std::cell::Cell<bool>>,
+    /// A finished reminder-play resolution: the stamp it was
+    /// dispatched under and the channel it found, drained by
+    /// the main poll. The catalogue scan runs on a worker
+    /// (Python's `_play_reminder_channel`), never on the GUI
+    /// thread.
+    /// An update check postponed because recordings or
+    /// downloads were active when it was requested; the
+    /// housekeeping tick runs it once the work drains.
+    update_check_pending: Rc<std::cell::Cell<bool>>,
+    /// The postponed check was manual (its dialogs report
+    /// "up to date" and errors when it finally runs).
+    update_check_manual: Rc<std::cell::Cell<bool>>,
+    reminder_play_outcome: ReminderPlayOutcome,
+    /// The newest reminder-play request number; dispatching a
+    /// new one retires any in-flight resolution.
+    reminder_play_seq: Rc<std::cell::Cell<u64>>,
     search_last_scan: Rc<std::cell::Cell<f64>>,
     reminders: Rc<RefCell<Vec<Reminder>>>,
     provider_worker: Rc<ProviderWorker>,
@@ -860,6 +885,11 @@ type VlcLoadReply = std::sync::Arc<std::sync::Mutex<Option<Result<(), String>>>>
 /// A subtitle file load's result slot (P09): (generation,
 /// parsed cues or the load error).
 type PendingSubtitles = std::sync::Arc<std::sync::Mutex<Option<(u64, Result<Vec<Cue>, String>)>>>;
+
+/// A reminder-play worker reply: the dispatch stamp and the
+/// channel it found, if any.
+type ReminderPlayOutcome =
+    Arc<Mutex<Option<(iptv_core::reminders::ReminderPlayStamp, Option<Channel>)>>>;
 
 /// An embedded-track listing worker's result slot (C6):
 /// (generation, tracks or the listing error).
@@ -1540,7 +1570,10 @@ fn bind_browser(
             config: Rc::new(RefCell::new(loaded.config)),
             path: loaded.path,
             reminders: Rc::new(ReminderFile {
-                path: iptv_core::reminders::reminders_path(&dvr_path),
+                path: iptv_core::reminders::discover_reminders_path(
+                    &dvr_path,
+                    &iptv_core::config::user_config_dir(),
+                ),
                 ..ReminderFile::default()
             }),
         },
@@ -1570,6 +1603,12 @@ fn bind_browser(
         search_status: Rc::new(RefCell::new(String::new())),
         search_outcome: Arc::new(Mutex::new(None)),
         search_pending: Rc::new(std::cell::Cell::new(false)),
+        backup_export_outcome: Arc::new(Mutex::new(None)),
+        backup_export_pending: Rc::new(std::cell::Cell::new(false)),
+        update_check_pending: Rc::new(std::cell::Cell::new(false)),
+        update_check_manual: Rc::new(std::cell::Cell::new(false)),
+        reminder_play_outcome: Arc::new(Mutex::new(None)),
+        reminder_play_seq: Rc::new(std::cell::Cell::new(0)),
         // Python's first scan lands 30 s after startup
         // (`wx.CallLater(30000, ...)`); the 60 s tick picks it up.
         search_last_scan: Rc::new(std::cell::Cell::new(now_seconds() - 900.0 + 30.0)),
@@ -1808,6 +1847,8 @@ fn bind_housekeeping(frame: Frame, wiring: &Wiring) {
         // N16: a media-type probe whose selection has settled
         // for 1.5 s starts on this tick.
         poll_media_probe_schedule(&tick_wiring);
+        poll_backup_export(&tick_wiring, frame);
+        poll_pending_update(&tick_wiring, frame);
         // C3: keep the recording power snapshot fresh; the
         // manager thread polls it every 5 s on its own, so a
         // 1 s sync makes schedule changes, toggles and
@@ -2197,9 +2238,9 @@ fn show_space_monitor_dialog(wiring: &Wiring, frame: Frame, status: Status) {
     critical.set_accessibility_label(&tr("Stop below (MiB):"));
     critical.set_value(i32::try_from(prefs.stop_mib).unwrap_or(0));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     bind_f1_help(&dialog, wiring, "recordings", status);
     bind_f1_help(&enabled, wiring, "recordings", status);
     bind_f1_help(&warning, wiring, "recordings", status);
@@ -2332,6 +2373,7 @@ fn bind_completion(frame: Frame, wiring: &Wiring, controls: Controls) {
         auto_continuation_poll(&completed, status);
         poll_recordings(&completed, frame, status);
         poll_vod(&completed, status);
+        poll_reminder_play(&completed, status);
         poll_cast(&completed, status);
         poll_downloads(&completed, status);
         poll_account_info(&completed, &frame, status);
@@ -3859,13 +3901,76 @@ fn apply_alert_choice(
 /// with Open Channel resolving the uniquely matching channel
 /// (Python's delivery dialog).
 #[allow(clippy::too_many_lines)] // the PR #55 snapshot guard passes the shown reminder to every answer site
-fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
+/// Dispatch a reminder's Open Channel resolution to a worker
+/// (Python's `_play_reminder_channel`): the catalogue model is
+/// shared by Arc, the scan runs off the GUI thread, and the
+/// completion carries the stamp it was dispatched under so the
+/// poll can drop it when the world has moved on.
+fn dispatch_reminder_play(wiring: &Wiring, reminder: &Reminder) {
+    if wiring.closing_application.get() {
+        return;
+    }
+    let request = wiring.reminder_play_seq.get() + 1;
+    wiring.reminder_play_seq.set(request);
+    let model = wiring.browser.borrow().catalogue_model();
+    let stamp = iptv_core::reminders::ReminderPlayStamp {
+        request,
+        play_generation: wiring.player.borrow().play_generation,
+        catalogue: std::sync::Arc::as_ptr(&model) as usize,
+    };
+    let outcome = Arc::clone(&wiring.reminder_play_outcome);
+    let reminder = reminder.clone();
+    std::thread::spawn(move || {
+        let found =
+            iptv_core::reminders::find_channel_for_reminder(&reminder, model.channels()).cloned();
+        if let Ok(mut slot) = outcome.lock() {
+            *slot = Some((stamp, found));
+        }
+    });
+    let _ = wiring.timer.start(50, false);
+}
+
+/// Act on a finished reminder-play resolution (main poll): a
+/// completion whose stamp no longer matches — a newer request,
+/// a play or stop since dispatch, a catalogue reload, or the
+/// app closing — is dropped silently, as Python's completion
+/// drops it.
+fn poll_reminder_play(wiring: &Wiring, status: Status) {
+    let outcome = wiring
+        .reminder_play_outcome
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some((stamp, found)) = outcome else {
+        return;
+    };
+    let current = iptv_core::reminders::ReminderPlayStamp {
+        request: wiring.reminder_play_seq.get(),
+        play_generation: wiring.player.borrow().play_generation,
+        catalogue: std::sync::Arc::as_ptr(&wiring.browser.borrow().catalogue_model()) as usize,
+    };
+    if wiring.closing_application.get() || !stamp.is_current(current) {
+        return;
+    }
+    match found {
+        Some(channel) => play_channel(
+            &wiring.player,
+            &wiring.persist,
+            &wiring.media_probe,
+            &channel,
+            status,
+        ),
+        None => status.set_label("Channel not found."),
+    }
+}
+
+fn open_reminder_window(wiring: &Wiring, _status: Status, reminder: &Reminder) {
     wiring.reminder_window_open.set(true);
     let frame = Frame::builder()
         .with_title("Programme Reminder")
         .with_size(Size::new(480, 260))
         .build();
-    frame.set_accessibility_label("Programme Reminder");
+    frame.set_accessibility_label(&tr("Programme Reminder"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let title = if reminder.title.is_empty() {
@@ -3880,7 +3985,7 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
     let text = StaticText::builder(&panel)
         .with_label(&format!("{title}\n{}\nStarts: {starts}", reminder.channel))
         .build();
-    text.set_accessibility_label("Reminder details");
+    text.set_accessibility_label(&tr("Reminder details"));
     let open_button = Button::builder(&panel).with_label("&Open Channel").build();
     // Python's ReminderAlert offers the two postponements
     // conditionally: Remind Again only while five more minutes
@@ -3891,14 +3996,14 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
         let button = Button::builder(&panel)
             .with_label("Remind &Again in 5 Minutes")
             .build();
-        button.set_accessibility_label("Remind Again in 5 Minutes");
+        button.set_accessibility_label(&tr("Remind Again in 5 Minutes"));
         button
     });
     let start_button = (now < reminder.start).then(|| {
         let button = Button::builder(&panel)
             .with_label("Remind at &Programme Start")
             .build();
-        button.set_accessibility_label("Remind at Programme Start");
+        button.set_accessibility_label(&tr("Remind at Programme Start"));
         button
     });
     let close_button = Button::builder(&panel).with_label("&Close").build();
@@ -3920,20 +4025,7 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
         acknowledge_reminder(&wiring_o, &reminder_id, Some(&reminder_open));
         wiring_o.reminder_window_open.set(false);
         frame.hide();
-        let channels = wiring_o.browser.borrow().all_channels();
-        match iptv_core::reminders::find_channel_for_reminder(&reminder_open, &channels) {
-            Some(channel) => {
-                let channel = channel.clone();
-                play_channel(
-                    &wiring_o.player,
-                    &wiring_o.persist,
-                    &wiring_o.media_probe,
-                    &channel,
-                    status,
-                );
-            }
-            None => status.set_label("Channel not found."),
-        }
+        dispatch_reminder_play(&wiring_o, &reminder_open);
     });
     if let Some(button) = &snooze_button {
         let wiring_s = clone_wiring(wiring);
@@ -4396,17 +4488,17 @@ fn show_notification_history(frame: Frame) {
         .build();
     details.set_accessibility_label(&tr("Details"));
     let refresh_button = Button::builder(&panel).with_label(&tr("Refresh")).build();
-    refresh_button.set_accessibility_label("Refresh");
+    refresh_button.set_accessibility_label(&tr("Refresh"));
     let copy_button = Button::builder(&panel)
         .with_label(&tr("Copy Details"))
         .build();
-    copy_button.set_accessibility_label("Copy Details");
+    copy_button.set_accessibility_label(&tr("Copy Details"));
     let clear_button = Button::builder(&panel)
         .with_label(&tr("Clear History"))
         .build();
-    clear_button.set_accessibility_label("Clear History");
+    clear_button.set_accessibility_label(&tr("Clear History"));
     let close_button = Button::builder(&panel).with_label(&tr("Close")).build();
-    close_button.set_accessibility_label("Close");
+    close_button.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading, 0, SizerFlag::All, 8);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 8);
@@ -4700,7 +4792,7 @@ fn run_media_probe(
     headers: &iptv_core::playback::StreamHeaders,
 ) {
     let mut cmd: Vec<String> = vec![
-        "ffmpeg".to_string(),
+        iptv_core::ffmpeg::ffmpeg_path(),
         "-hide_banner".to_string(),
         "-nostdin".to_string(),
         "-rw_timeout".to_string(),
@@ -5119,7 +5211,7 @@ fn parse_audio_stream_labels(report: &str) -> Vec<String> {
 fn probe_audio_labels(url: &str, headers: &iptv_core::playback::StreamHeaders) -> Vec<String> {
     let (clean_url, _) = iptv_core::playback::split_stream_modifiers(url);
     let mut cmd: Vec<String> = vec![
-        "ffmpeg".to_string(),
+        iptv_core::ffmpeg::ffmpeg_path(),
         "-hide_banner".to_string(),
         "-nostdin".to_string(),
         "-rw_timeout".to_string(),
@@ -5492,7 +5584,7 @@ fn prepare_recording(
     let (audio_track, audio_track_count) =
         recording_audio_choice(persist, channel, &input_url, &input_headers, witness);
     let cmd = recording::ffmpeg_command(
-        "ffmpeg",
+        &iptv_core::ffmpeg::ffmpeg_path(),
         &input_url,
         &out.to_string_lossy(),
         format,
@@ -5502,7 +5594,9 @@ fn prepare_recording(
             // N12: time-stamped log lines are what place each
             // problem in time in the recording's log summary;
             // probed once per ffmpeg path.
-            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime("ffmpeg"),
+            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime(
+                &iptv_core::ffmpeg::ffmpeg_path(),
+            ),
             audio_track,
             audio_track_count,
             copy_to_stdout: shared,
@@ -6103,7 +6197,7 @@ fn parse_ffmpeg_duration(report: &str) -> Option<f64> {
 /// The duration of the media in a finished capture file, when
 /// ffmpeg can read it back.
 fn media_duration_seconds(path: &std::path::Path) -> Option<f64> {
-    let output = iptv_core::hidden_command("ffmpeg")
+    let output = iptv_core::hidden_command(iptv_core::ffmpeg::ffmpeg_path())
         .args(["-hide_banner", "-nostdin", "-i"])
         .arg(path)
         .stdin(std::process::Stdio::null())
@@ -6658,7 +6752,7 @@ fn build_vod_window() -> (
         .with_title("Video on Demand")
         .with_size(Size::new(720, 520))
         .build();
-    frame.set_accessibility_label("Video on Demand");
+    frame.set_accessibility_label(&tr("Video on Demand"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     // Spec 0006: the search applies only on Enter; editing the
@@ -6668,11 +6762,11 @@ fn build_vod_window() -> (
     let search = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ProcessEnter)
         .build();
-    search.set_accessibility_label("Search VOD");
+    search.set_accessibility_label(&tr("Search VOD"));
     let groups = ListBox::builder(&panel).build();
-    groups.set_accessibility_label("VOD groups");
+    groups.set_accessibility_label(&tr("VOD groups"));
     let items = ListBox::builder(&panel).build();
-    items.set_accessibility_label("VOD items");
+    items.set_accessibility_label(&tr("VOD items"));
     // Spec 0006: the read-only item-details control; the stream
     // URL appears here and nowhere else.
     let details_label = StaticText::builder(&panel)
@@ -6683,17 +6777,17 @@ fn build_vod_window() -> (
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No item selected.")
         .build();
-    item_details_box.set_accessibility_label("Item details");
+    item_details_box.set_accessibility_label(&tr("Item details"));
     let play = Button::builder(&panel).with_label("&Play / Open").build();
-    play.set_accessibility_label("Play or open selected item");
+    play.set_accessibility_label(&tr("Play or open selected item"));
     let back = Button::builder(&panel).with_label("&Back").build();
-    back.set_accessibility_label("Back");
+    back.set_accessibility_label(&tr("Back"));
     let status_label = StaticText::builder(&panel).with_label("VOD status").build();
     let details = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No catalogue loaded yet.")
         .build();
-    details.set_accessibility_label("VOD status");
+    details.set_accessibility_label(&tr("VOD status"));
     let status = Status {
         label: status_label,
         details,
@@ -7360,17 +7454,17 @@ fn ensure_cast_ui(
         .with_title("Cast")
         .with_size(Size::new(560, 420))
         .build();
-    frame.set_accessibility_label("Cast");
+    frame.set_accessibility_label(&tr("Cast"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let devices = ListBox::builder(&panel).build();
-    devices.set_accessibility_label("Cast devices");
+    devices.set_accessibility_label(&tr("Cast devices"));
     let play = Button::builder(&panel).with_label("&Play").build();
-    play.set_accessibility_label("Play on device");
+    play.set_accessibility_label(&tr("Play on device"));
     let stop = Button::builder(&panel).with_label("&Stop").build();
-    stop.set_accessibility_label("Stop casting");
+    stop.set_accessibility_label(&tr("Stop casting"));
     let refresh = Button::builder(&panel).with_label("&Refresh").build();
-    refresh.set_accessibility_label("Refresh devices");
+    refresh.set_accessibility_label(&tr("Refresh devices"));
     let status_label = StaticText::builder(&panel)
         .with_label("Cast status")
         .build();
@@ -7378,7 +7472,7 @@ fn ensure_cast_ui(
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No devices yet. Refresh to search your network.")
         .build();
-    details.set_accessibility_label("Cast status");
+    details.set_accessibility_label(&tr("Cast status"));
     let status = Status {
         label: status_label,
         details,
@@ -7509,6 +7603,7 @@ struct GuideUi {
 
 /// Shallow-clone the wiring handles for menu handlers (every field
 /// is an Rc handle).
+#[allow(clippy::too_many_lines)] // a field-by-field clone of the whole wiring bag; it grows with every shared slot
 fn clone_wiring(wiring: &Wiring) -> Wiring {
     Wiring {
         persist: wiring.persist.clone(),
@@ -7543,6 +7638,12 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         search_status: Rc::clone(&wiring.search_status),
         search_outcome: Arc::clone(&wiring.search_outcome),
         search_pending: Rc::clone(&wiring.search_pending),
+        backup_export_outcome: Arc::clone(&wiring.backup_export_outcome),
+        backup_export_pending: Rc::clone(&wiring.backup_export_pending),
+        update_check_pending: Rc::clone(&wiring.update_check_pending),
+        update_check_manual: Rc::clone(&wiring.update_check_manual),
+        reminder_play_outcome: Arc::clone(&wiring.reminder_play_outcome),
+        reminder_play_seq: Rc::clone(&wiring.reminder_play_seq),
         search_last_scan: Rc::clone(&wiring.search_last_scan),
         reminders: Rc::clone(&wiring.reminders),
         provider_worker: Rc::clone(&wiring.provider_worker),
@@ -8616,9 +8717,9 @@ fn slider_dialog(
     slider.set_accessibility_label(&tr(caption));
     let chosen = Rc::new(std::cell::Cell::new(None::<i32>));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     sizer.add(&slider, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -8938,9 +9039,9 @@ fn show_recording_problem_times(wiring: &Wiring, frame: Frame) {
         ))
         .build();
     let copy = Button::builder(&panel).with_label("Copy &Details").build();
-    copy.set_accessibility_label("Copy Details");
+    copy.set_accessibility_label(&tr("Copy Details"));
     let close = Button::builder(&panel).with_label("&Close").build();
-    close.set_accessibility_label("Close");
+    close.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading_text, 0, SizerFlag::All, 12);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 12);
@@ -9300,7 +9401,8 @@ fn menu_item_topic(id: i32) -> Option<&'static str> {
         WHATS_ON_NOW | GUIDE_BY_TIME => "whats-on-now",
         CONTINUE_WATCHING => "continue-watching",
         ASSIGN_GUIDE => "epg",
-        SAVED_SEARCHES | FAVOURITE_LISTS => "personal-tools",
+        SAVED_SEARCHES => "saved-programme-searches",
+        FAVOURITE_LISTS => "personal-tools",
         VIEW_VOD | AUTO_NEXT_EPISODE => "video-on-demand",
         FAVORITE | GO_TO_FAVORITES | CTX_FAVORITE => "favorites",
         ACCOUNT_INFO => "account-info",
@@ -9401,7 +9503,7 @@ fn bind_menu_actions(frame: Frame, wiring: &Wiring, controls: Controls) {
                 let topic = *wiring.help_focus_topic.borrow();
                 open_guide_window_at(&wiring, status, topic);
             }
-            5003 => check_updates(&frame, ship_shape::ui::CheckTrigger::Manual),
+            5003 => check_updates(&wiring, &frame, ship_shape::ui::CheckTrigger::Manual),
             5004 => {
                 frame.show(true);
                 frame.raise();
@@ -10011,9 +10113,9 @@ fn open_about(frame: Frame) {
         .build();
     let _ = support;
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let close = Button::builder(&panel).with_label("&Close").build();
-    close.set_accessibility_label("Close");
+    close.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading, 0, SizerFlag::All, 12);
     sizer.add(&description, 0, SizerFlag::All, 12);
@@ -10417,9 +10519,9 @@ fn custom_player_dialog(frame: Frame, initial_path: &str) -> Option<String> {
     let browse = Button::builder(&panel).with_label(&tr("Browse...")).build();
     browse.set_accessibility_label(&tr("Browse..."));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     sizer.add(&text, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -10568,19 +10670,56 @@ fn menu_export_settings(wiring: &Wiring, frame: Frame, status: Status) {
     let Some(path) = dialog.get_path() else {
         return;
     };
-    let written = current_bundle(wiring)
-        .and_then(|bundle| {
-            iptv_core::settings_backup::export_bundle(&bundle, &password, now_seconds())
-        })
-        .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
-    match written {
-        Ok(()) => {
+    if wiring.backup_export_pending.get() {
+        status.set_label(&tr("A settings backup is already being saved."));
+        return;
+    }
+    // Snapshot the bundle on the GUI thread; the encryption and
+    // the file write run on a worker, and the housekeeping tick
+    // reports the outcome (Python's background backup export).
+    let bundle = match current_bundle(wiring) {
+        Ok(bundle) => bundle,
+        Err(error) => {
+            operation_failed_box(&frame, &error);
+            return;
+        }
+    };
+    wiring.backup_export_pending.set(true);
+    status.set_label(&tr("Saving encrypted backup\u{2026}"));
+    let outcome = Arc::clone(&wiring.backup_export_outcome);
+    std::thread::spawn(move || {
+        let result = iptv_core::settings_backup::export_bundle(&bundle, &password, now_seconds())
+            .and_then(|bytes| {
+                iptv_core::settings_backup::write_backup_file(std::path::Path::new(&path), &bytes)
+            })
+            .map(|()| path);
+        if let Ok(mut slot) = outcome.lock() {
+            *slot = Some(result);
+        }
+    });
+}
+
+/// Report a finished background settings export (housekeeping
+/// tick): the success box Python's completion callback shows,
+/// or the failure box. The frame is the dialog parent; focus
+/// was never moved by the export itself.
+fn poll_backup_export(wiring: &Wiring, frame: Frame) {
+    let outcome = wiring
+        .backup_export_outcome
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some(outcome) = outcome else {
+        return;
+    };
+    wiring.backup_export_pending.set(false);
+    match outcome {
+        Ok(_path) => {
             let text = tr("Encrypted backup saved, including recording schedules, reminders and saved searches.");
             let _ = MessageDialog::builder(&frame, &text, &tr("Settings Backup"))
                 .with_style(MessageDialogStyle::OK | MessageDialogStyle::IconInformation)
                 .build()
                 .show_modal_tracked();
-            status.set_label(&text);
         }
         Err(error) => operation_failed_box(&frame, &error),
     }
@@ -10691,8 +10830,12 @@ fn make_recovery_copy(wiring: &Wiring, frame: Frame, status: Status) -> Option<S
     };
     // The copy on disk must verify too — a write that cannot be
     // read back and decrypted blocks the import.
-    let on_disk =
-        std::fs::write(&recovery_path, &recovery).and_then(|()| std::fs::read(&recovery_path));
+    let on_disk = iptv_core::settings_backup::write_backup_file(
+        std::path::Path::new(&recovery_path),
+        &recovery,
+    )
+    .map_err(std::io::Error::other)
+    .and_then(|()| std::fs::read(&recovery_path));
     let config = serde_json::Value::Object(wiring.persist.config.borrow().raw().clone());
     let verified = on_disk.is_ok_and(|bytes| {
         iptv_core::settings_backup::import_bundle(&bytes, &recovery_password, now_seconds())
@@ -10892,17 +11035,103 @@ fn updater_config() -> std::sync::Arc<ship_shape::UpdaterConfig> {
     )
 }
 
+/// Whether an update may proceed to install now, or must wait
+/// for active work (the update-handoff guard): recordings,
+/// unfinished downloads, and catch-up downloads being prepared
+/// — which can start a recording at any moment — all defer.
+/// The decision is taken when a check is requested and again
+/// when the installer is ready, so work that started while the
+/// update downloaded still defers the close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateHandoff {
+    Proceed,
+    Defer,
+}
+
+fn update_handoff_decision(
+    active_recordings: usize,
+    downloads_active: bool,
+    catchup_preparing: bool,
+) -> UpdateHandoff {
+    if active_recordings > 0 || downloads_active || catchup_preparing {
+        UpdateHandoff::Defer
+    } else {
+        UpdateHandoff::Proceed
+    }
+}
+
+fn update_handoff_now(wiring: &Wiring) -> UpdateHandoff {
+    update_handoff_decision(
+        wiring.recordings.borrow().active_count(),
+        wiring.downloads.borrow().iter().any(|row| !row.done),
+        catchup_preparation_pending(wiring),
+    )
+}
+
+/// Set by ship-shape's exit handler when an installer is ready
+/// and waiting on this process to quit. The handler runs on
+/// the UI thread but must be `Send`, so it only raises this
+/// flag; the housekeeping tick performs the app-owned close.
+static UPDATE_INSTALL_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Run a signed update check. ship-shape does the work on its
 /// own thread and drives its dialogs from the frame: Manual
 /// also reports "up to date" and errors; Automatic stays quiet
-/// unless an update is actually available.
-fn check_updates(frame: &Frame, trigger: ship_shape::ui::CheckTrigger) {
-    ship_shape::ui::run_update_check(
+/// unless an update is actually available. While recordings or
+/// downloads are active the check is postponed instead —
+/// installing would have to close the app over live work —
+/// and the housekeeping tick runs it once the work drains.
+/// When the installer is ready, the app closes through its
+/// own exit path (recordings finalize and drain first), not
+/// ship-shape's forced frame close.
+fn check_updates(wiring: &Wiring, frame: &Frame, trigger: ship_shape::ui::CheckTrigger) {
+    if update_handoff_now(wiring) == UpdateHandoff::Defer {
+        wiring.update_check_pending.set(true);
+        wiring
+            .update_check_manual
+            .set(matches!(trigger, ship_shape::ui::CheckTrigger::Manual));
+        frame.set_status_text(
+            &tr("Update check postponed while recordings or downloads are in progress."),
+            0,
+        );
+        return;
+    }
+    ship_shape::ui::run_update_check_with_exit_handler(
         updater_config(),
         frame,
         ship_shape::UpdateChannel::Stable,
         trigger,
+        || {
+            UPDATE_INSTALL_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+        },
     );
+}
+
+/// The update handoff on the housekeeping tick: run a
+/// postponed check once its blocking work has drained, and
+/// when an installer is ready and no work has started since
+/// the download, close through the app's own exit path so
+/// recordings finalize (the close handler's deferred drain)
+/// instead of ship-shape's forced close bypassing it.
+fn poll_pending_update(wiring: &Wiring, frame: Frame) {
+    if wiring.update_check_pending.get() && update_handoff_now(wiring) == UpdateHandoff::Proceed {
+        wiring.update_check_pending.set(false);
+        let trigger = if wiring.update_check_manual.get() {
+            ship_shape::ui::CheckTrigger::Manual
+        } else {
+            ship_shape::ui::CheckTrigger::Automatic
+        };
+        check_updates(wiring, &frame, trigger);
+    }
+    if UPDATE_INSTALL_READY.load(std::sync::atomic::Ordering::SeqCst)
+        && update_handoff_now(wiring) == UpdateHandoff::Proceed
+    {
+        UPDATE_INSTALL_READY.store(false, std::sync::atomic::Ordering::SeqCst);
+        wiring.exit_forced.set(true);
+        wiring.exit_requested.set(true);
+        frame.close(false);
+    }
 }
 
 /// One automatic update-check attempt: fire the signed check
@@ -10914,7 +11143,7 @@ fn check_updates(frame: &Frame, trigger: ship_shape::ui::CheckTrigger) {
 /// recorded as it is launched — the key records when the last
 /// automatic check was attempted either way.
 fn run_auto_update_check(wiring: &Wiring, frame: &Frame) {
-    check_updates(frame, ship_shape::ui::CheckTrigger::Automatic);
+    check_updates(wiring, frame, ship_shape::ui::CheckTrigger::Automatic);
     wiring.persist.set_and_save(
         "update_last_auto_check_epoch",
         serde_json::json!(now_epoch()),
@@ -10947,21 +11176,21 @@ fn ensure_guide_ui(slot: &Rc<RefCell<Option<GuideUi>>>) -> GuideUi {
         .with_title("User Guide")
         .with_size(Size::new(760, 560))
         .build();
-    frame.set_accessibility_label("User Guide");
+    frame.set_accessibility_label(&tr("User Guide"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let toc = ListBox::builder(&panel).build();
-    toc.set_accessibility_label("Table of contents");
+    toc.set_accessibility_label(&tr("Table of contents"));
     let body = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    body.set_accessibility_label("Guide text");
+    body.set_accessibility_label(&tr("Guide text"));
     let find_label = StaticText::builder(&panel).with_label("Find").build();
     let _ = find_label;
     let find_box = TextCtrl::builder(&panel).build();
-    find_box.set_accessibility_label("Find in guide");
+    find_box.set_accessibility_label(&tr("Find in guide"));
     let find_button = Button::builder(&panel).with_label("Fin&d").build();
-    find_button.set_accessibility_label("Find");
+    find_button.set_accessibility_label(&tr("Find"));
     let status_label = StaticText::builder(&panel)
         .with_label("Guide status")
         .build();
@@ -10969,7 +11198,7 @@ fn ensure_guide_ui(slot: &Rc<RefCell<Option<GuideUi>>>) -> GuideUi {
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("The guide has not been opened yet.")
         .build();
-    details.set_accessibility_label("Guide status");
+    details.set_accessibility_label(&tr("Guide status"));
     let status = Status {
         label: status_label,
         details,
@@ -11578,10 +11807,10 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
         .with_title(&format!("EPG — {}", channel.name))
         .with_size(Size::new(640, 480))
         .build();
-    frame.set_accessibility_label("Channel EPG");
+    frame.set_accessibility_label(&tr("Channel EPG"));
     let panel = Panel::builder(&frame).build();
     let list = ListBox::builder(&panel).build();
-    list.set_accessibility_label("Programmes");
+    list.set_accessibility_label(&tr("Programmes"));
     let labels: Vec<String> = programmes
         .iter()
         .map(|p| format!("{} {}", epg_time_range(p, now), p.title))
@@ -11599,7 +11828,7 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
     let details = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    details.set_accessibility_label("EPG status");
+    details.set_accessibility_label(&tr("EPG status"));
     let status = Status {
         label: status_label,
         details,
@@ -11617,7 +11846,7 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
                 .unwrap_or_default(),
         )
         .build();
-    description.set_accessibility_label("Episode description");
+    description.set_accessibility_label(&tr("Episode description"));
     let programmes = Rc::new(RefCell::new(programmes));
     bind_epg_description(list, description, Rc::clone(&programmes));
     let channel_r = channel.clone();
@@ -11938,20 +12167,20 @@ fn choose_resume(player: &Rc<RefCell<PlayerState>>, position_ms: i64) -> ResumeC
         total_secs % 60
     );
     let dialog = Dialog::builder(&parent, "Resume").build();
-    dialog.set_accessibility_label("Resume");
+    dialog.set_accessibility_label(&tr("Resume"));
     bind_escape_cancel(dialog);
     let panel = Panel::builder(&dialog).build();
     let label = StaticText::builder(&panel).with_label(&message).build();
     label.set_accessibility_label(&message);
     let chosen = Rc::new(std::cell::Cell::new(ResumeChoice::Cancel));
     let resume = Button::builder(&panel).with_label("&Resume").build();
-    resume.set_accessibility_label("Resume");
+    resume.set_accessibility_label(&tr("Resume"));
     let beginning = Button::builder(&panel)
         .with_label("Play from &Beginning")
         .build();
-    beginning.set_accessibility_label("Play from Beginning");
+    beginning.set_accessibility_label(&tr("Play from Beginning"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     let buttons = BoxSizer::builder(Orientation::Horizontal).build();
@@ -12777,12 +13006,18 @@ fn store_session_action(
         EngineAction::Reconnect(request, delay) => {
             {
                 let mut state = player.borrow_mut();
-                // A failure recovery grows the cache base by one
-                // second for the retry (P01; Dispatcharr live and
-                // the rollover path never grow).
+                // A recovery grows the cache base by one second
+                // only when its cause adjusts the buffer (P01;
+                // Python's per-reason `adjust_buffer`): prolonged
+                // buffering, choppy clusters, playback errors and
+                // AV stalls grow; no-media, unexpected stop/end
+                // and rollovers never do. Dispatcharr live never
+                // grows.
                 let live = request.live;
                 let dispatcharr = state.dispatcharr;
-                state.cache_plan.grow(dispatcharr, live);
+                if state.session.recovery_adjusts_buffer() {
+                    state.cache_plan.grow(dispatcharr, live);
+                }
                 state.reconnect_rollover = false;
                 state.pending_reconnect =
                     Some((state.session.generation(), now_ms() + delay, request));
@@ -12985,23 +13220,23 @@ fn ensure_player_window(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
         .with_title("Player")
         .with_size(Size::new(560, 460))
         .build();
-    frame.set_accessibility_label("Player");
+    frame.set_accessibility_label(&tr("Player"));
     let panel = Panel::builder(&frame).build();
     // The video surface gets its own panel so fullscreen can
     // hide the controls panel while the video remains (P19).
     let video_panel = Panel::builder(&panel).build();
     let controls_panel = Panel::builder(&panel).build();
     let media = MediaCtrl::builder(&video_panel).build();
-    media.set_accessibility_label("Video");
+    media.set_accessibility_label(&tr("Video"));
     let seek = Slider::builder(&controls_panel).build();
     seek.set_range(0, 1000);
-    seek.set_accessibility_label("Seek");
+    seek.set_accessibility_label(&tr("Seek"));
     let time_label = StaticText::builder(&controls_panel)
         .with_label("Live")
         .build();
-    time_label.set_accessibility_label("Playback position");
+    time_label.set_accessibility_label(&tr("Playback position"));
     let subtitle_label = StaticText::builder(&controls_panel).with_label("").build();
-    subtitle_label.set_accessibility_label("Current subtitle");
+    subtitle_label.set_accessibility_label(&tr("Current subtitle"));
     let volume_caption = StaticText::builder(&controls_panel)
         .with_label("&Volume")
         .build();
@@ -13009,7 +13244,7 @@ fn ensure_player_window(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
     let volume = Slider::builder(&controls_panel).build();
     volume.set_range(0, 200);
     volume.set_value(100);
-    volume.set_accessibility_label("Volume");
+    volume.set_accessibility_label(&tr("Volume"));
     let tracks_caption = StaticText::builder(&controls_panel)
         .with_label("Choose &Audio Track")
         .build();
@@ -13017,29 +13252,29 @@ fn ensure_player_window(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
     let tracks = Choice::builder(&controls_panel).build();
     tracks.append("Default");
     tracks.set_selection(0);
-    tracks.set_accessibility_label("Choose Audio Track");
+    tracks.set_accessibility_label(&tr("Choose Audio Track"));
     let pause = Button::builder(&controls_panel)
         .with_label("&Pause or resume")
         .build();
-    pause.set_accessibility_label("Pause or resume");
+    pause.set_accessibility_label(&tr("Pause or resume"));
     let stop = Button::builder(&controls_panel).with_label("&Stop").build();
-    stop.set_accessibility_label("Stop");
+    stop.set_accessibility_label(&tr("Stop"));
     let record = Button::builder(&controls_panel)
         .with_label("&Record")
         .build();
-    record.set_accessibility_label("Record");
+    record.set_accessibility_label(&tr("Record"));
     let cast = Button::builder(&controls_panel).with_label("&Cast").build();
-    cast.set_accessibility_label("Cast");
+    cast.set_accessibility_label(&tr("Cast"));
     let fullscreen = Button::builder(&controls_panel)
         .with_label("&Full Screen")
         .build();
     // Python constructs the button named "Toggle Full
     // Screen"; the name follows the label after a toggle.
-    fullscreen.set_accessibility_label("Toggle Full Screen");
+    fullscreen.set_accessibility_label(&tr("Toggle Full Screen"));
     let subs = Button::builder(&controls_panel)
         .with_label("Load &subtitles…")
         .build();
-    subs.set_accessibility_label("Load subtitles");
+    subs.set_accessibility_label(&tr("Load subtitles"));
     let video_sizer = BoxSizer::builder(Orientation::Vertical).build();
     video_sizer.add(&media, 1, SizerFlag::Expand | SizerFlag::All, 4);
     video_panel.set_sizer(video_sizer, true);
@@ -16058,13 +16293,13 @@ fn show_named_bookmarks(
     let go_button = Button::builder(&panel)
         .with_label(&tr("Go to Bookmark"))
         .build();
-    go_button.set_accessibility_label("Go to Bookmark");
+    go_button.set_accessibility_label(&tr("Go to Bookmark"));
     let rename_button = Button::builder(&panel).with_label(&tr("Rename...")).build();
-    rename_button.set_accessibility_label("Rename...");
+    rename_button.set_accessibility_label(&tr("Rename..."));
     let delete_button = Button::builder(&panel).with_label(&tr("Delete")).build();
-    delete_button.set_accessibility_label("Delete");
+    delete_button.set_accessibility_label(&tr("Delete"));
     let close_button = Button::builder(&panel).with_label(&tr("Close")).build();
-    close_button.set_accessibility_label("Close");
+    close_button.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading, 0, SizerFlag::All, 8);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 8);
@@ -16548,6 +16783,24 @@ fn poll_vlc_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, status: 
             iptv_vlc::VlcState::Buffering => {
                 state.session.note_buffering(true, now_ms());
             }
+            iptv_vlc::VlcState::Stopped => {
+                // An unsolicited Stopped after playback started
+                // is a failure and recovers through the session
+                // (Python's "stream stopped unexpectedly", no
+                // buffer adjustment). Before start confirmation
+                // the session ignores it: the startup deadline
+                // owns a load still in flight.
+                let action = state.session.on_event(EngineEvent::Stopped, now_ms());
+                if matches!(action, EngineAction::None) {
+                    return;
+                }
+                state.vlc_active = false;
+                drop(state);
+                store_session_action(player, persist, status, action);
+                let state = player.borrow();
+                player_status(status, persist, &state.session.announcement(), 3);
+                return;
+            }
             iptv_vlc::VlcState::Ended | iptv_vlc::VlcState::Error => {
                 let ended = engine.state() == iptv_vlc::VlcState::Ended;
                 // PR #46: an engine error on the queue's
@@ -16938,10 +17191,11 @@ fn set_fullscreen(player: &Rc<RefCell<PlayerState>>, enable: bool) {
     if enable {
         win.fullscreen_button.set_label("E&xit Full Screen");
         win.fullscreen_button
-            .set_accessibility_label("Exit Full Screen");
+            .set_accessibility_label(&tr("Exit Full Screen"));
     } else {
         win.fullscreen_button.set_label("&Full Screen");
-        win.fullscreen_button.set_accessibility_label("Full Screen");
+        win.fullscreen_button
+            .set_accessibility_label(&tr("Full Screen"));
     }
     player.borrow_mut().fullscreen_layout_pending = true;
 }
@@ -17743,9 +17997,9 @@ fn prompt_subtitle_timing(
         .build();
     reset.set_accessibility_label(&tr("Reset Timing"));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     sizer.add(&spin, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -18075,7 +18329,7 @@ fn prompt_read_embedded(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
     player.borrow_mut().pending_embedded_listing = Some(std::sync::Arc::clone(&slot));
     std::thread::spawn(move || {
         let result = iptv_core::recording_media::subtitle_tracks(
-            "ffmpeg",
+            &iptv_core::ffmpeg::ffmpeg_path(),
             std::path::Path::new(&path),
             &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
             &recording_id,
@@ -18247,7 +18501,7 @@ fn start_embedded_extraction(
     let path = path.to_string();
     std::thread::spawn(move || {
         let result = iptv_core::recording_media::embedded_cues(
-            "ffmpeg",
+            &iptv_core::ffmpeg::ffmpeg_path(),
             std::path::Path::new(&path),
             &track,
             &|| cancel.load(std::sync::atomic::Ordering::Relaxed),
@@ -18650,7 +18904,7 @@ fn save_recording_excerpt(
         move || {
             let canceled = || work_cancel.load(std::sync::atomic::Ordering::Relaxed);
             iptv_core::recording_media::save_excerpt(
-                "ffmpeg",
+                &iptv_core::ffmpeg::ffmpeg_path(),
                 std::path::Path::new(&path),
                 &identity,
                 std::path::Path::new(&destination),
@@ -20093,11 +20347,11 @@ fn open_playlist_manager(wiring: &Wiring, status: Status, scope_choice: Choice) 
         .with_title("Playlist Manager")
         .with_size(Size::new(680, 520))
         .build();
-    manager.set_accessibility_label("Playlist Manager");
+    manager.set_accessibility_label(&tr("Playlist Manager"));
     bind_escape_hide(manager);
     let panel = Panel::builder(&manager).build();
     let list = ListBox::builder(&panel).build();
-    list.set_accessibility_label("Playlists");
+    list.set_accessibility_label(&tr("Playlists"));
     let add_file = Button::builder(&panel).with_label("Add &File").build();
     let add_url = Button::builder(&panel).with_label("Add &URL").build();
     let add_xtream = Button::builder(&panel)
@@ -20117,7 +20371,7 @@ fn open_playlist_manager(wiring: &Wiring, status: Status, scope_choice: Choice) 
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("Add, edit, or remove playlists and accounts. OK saves and reloads.")
         .build();
-    mdetails.set_accessibility_label("Manager status");
+    mdetails.set_accessibility_label(&tr("Manager status"));
     let mstatus = Status {
         label: mstatus_label,
         details: mdetails,
@@ -20319,7 +20573,7 @@ fn open_account_form(
             .build();
         let _ = type_label;
         let type_choice = Choice::builder(&panel).build();
-        type_choice.set_accessibility_label("Playlist type");
+        type_choice.set_accessibility_label(&tr("Playlist type"));
         for option in ["m3u_plus", "m3u", "enigma2"] {
             type_choice.append(option);
         }
@@ -20346,7 +20600,7 @@ fn open_account_form(
             .build();
         let _ = output_label;
         let output_choice = Choice::builder(&panel).build();
-        output_choice.set_accessibility_label("Stream output");
+        output_choice.set_accessibility_label(&tr("Stream output"));
         for option in ["ts", "m3u8", "rtmp"] {
             output_choice.append(option);
         }
@@ -20595,11 +20849,11 @@ fn open_epg_manager(wiring: &Wiring, status: Status) {
         .with_title("EPG Manager")
         .with_size(Size::new(640, 480))
         .build();
-    manager.set_accessibility_label("EPG Manager");
+    manager.set_accessibility_label(&tr("EPG Manager"));
     bind_escape_hide(manager);
     let panel = Panel::builder(&manager).build();
     let list = ListBox::builder(&panel).build();
-    list.set_accessibility_label("EPG sources");
+    list.set_accessibility_label(&tr("EPG sources"));
     epg_manager_refresh(list, &urls.borrow(), &names.borrow());
     let add_url = Button::builder(&panel).with_label("Add &URL").build();
     let add_file = Button::builder(&panel).with_label("Add &File").build();
@@ -20610,7 +20864,7 @@ fn open_epg_manager(wiring: &Wiring, status: Status) {
     let playlist_epg = CheckBox::builder(&panel)
         .with_label("Also use the guide each playlist links to")
         .build();
-    playlist_epg.set_accessibility_label("Also use the guide each playlist links to");
+    playlist_epg.set_accessibility_label(&tr("Also use the guide each playlist links to"));
     playlist_epg.set_value(
         wiring
             .persist
@@ -20967,7 +21221,7 @@ fn list_dialog(title: &str, list_label: &str) -> (Frame, Panel, ListBox, Status)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No items yet.")
         .build();
-    details.set_accessibility_label("Dialog status");
+    details.set_accessibility_label(&tr("Dialog status"));
     let status = Status {
         label: status_label,
         details,
@@ -20991,7 +21245,7 @@ fn whats_on_layout(
     let filter = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ProcessEnter)
         .build();
-    filter.set_accessibility_label("Filter programs");
+    filter.set_accessibility_label(&tr("Filter programs"));
     let count_label = StaticText::builder(&panel).with_label("0 programs").build();
     let play = Button::builder(&panel).with_label("&Play").build();
     let schedule = Button::builder(&panel)
@@ -21495,7 +21749,7 @@ fn guide_at_details(frame: Frame, list: ListBox, row: &GuideAtRow) {
                 .build();
             field.set_accessibility_label(&tr("Details"));
             let close = Button::builder(&panel).with_label("&Close").build();
-            close.set_accessibility_label("Close");
+            close.set_accessibility_label(&tr("Close"));
             let layout = BoxSizer::builder(Orientation::Vertical).build();
             layout.add(&field, 1, SizerFlag::Expand | SizerFlag::All, 8);
             layout.add(&close, 0, SizerFlag::All, 8);
@@ -21618,7 +21872,17 @@ struct CwUi {
     pending_status: Option<String>,
     old_keys: Vec<String>,
     writer_rx: Option<std::sync::mpsc::Receiver<(String, Bookmarks, bool)>>,
+    /// Lazy resume resolution (issue #216): the gate drops
+    /// completions from superseded requests, and the receiver
+    /// carries `(index, result)` pairs — `Err` is a temporary
+    /// provider failure, never "missing".
+    resolve_gate: iptv_core::bookmarks::ResumeResolveGate,
+    resolve_rx: Option<CwResolveRx>,
 }
+
+/// One lazy-resolution completion: the gate token plus a
+/// result per row index.
+type CwResolveRx = std::sync::mpsc::Receiver<(u64, Vec<(usize, Result<Option<Channel>, String>)>)>;
 
 /// Build the dialog rows for one store. Video on Demand rows
 /// resolve by bookmark identity against the catalogue;
@@ -21632,33 +21896,15 @@ fn cw_build_rows(wiring: &Wiring, store_key: &str) -> Vec<CwRow> {
     } else {
         wiring.browser.borrow().all_channels()
     };
-    let (entries_json, directories, active) = if recording {
-        let config = config_value(wiring);
-        let primary = recordings_dir(&wiring.persist)
-            .to_string_lossy()
-            .into_owned();
-        let directories = iptv_core::recording_library::folders(&config, &primary);
-        let raw = wiring
-            .persist
-            .config
-            .borrow()
-            .value(store_key)
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        (raw, directories, library_active_paths(wiring))
-    } else {
-        (serde_json::Value::Null, Vec::new(), Vec::new())
-    };
+    // Recordings rows start unresolved: scanning the recording
+    // directories happens on the resolution thread (issue #216),
+    // never on the GUI thread while rows are built. `cw_refresh`
+    // spawns that resolution as soon as the rows exist.
     let mut rows: Vec<CwRow> = entries
         .iter()
         .map(|(key, entry)| {
             let channel = if recording {
-                iptv_core::recording_library::resolve_resume(
-                    key,
-                    &entries_json,
-                    &directories,
-                    &active,
-                )
+                None
             } else {
                 iptv_core::bookmarks::find_current(key, &channels)
             };
@@ -21712,6 +21958,193 @@ fn cw_refresh(
         ));
     }
     type_choice.enable(!ui.borrow().busy);
+    cw_spawn_row_resolution(wiring, ui, rows);
+}
+
+/// Spawn the lazy resolution for every row that needs one
+/// (issue #216): recordings rows resolve through the recording
+/// library on a thread (the directory scan), and VOD rows the
+/// loaded catalogue could not answer resolve through their
+/// stored Xtream locator on the same thread pattern. A new
+/// spawn supersedes any earlier one through the resolve gate.
+#[allow(clippy::too_many_lines)] // one spawn over both store kinds, as in Python
+fn cw_spawn_row_resolution(
+    wiring: &Wiring,
+    ui: &Rc<RefCell<CwUi>>,
+    rows: &Rc<RefCell<Vec<CwRow>>>,
+) {
+    let snapshot: Vec<CwRow> = rows.borrow().clone();
+    if snapshot.is_empty() {
+        return;
+    }
+    let recording = snapshot[0].recording;
+    let entries = wiring.persist.resume_entries_for(if recording {
+        "recording_playback_bookmarks"
+    } else {
+        "playback_bookmarks"
+    });
+    let targets: Vec<usize> = snapshot
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| {
+            row.channel.is_none()
+                && (recording
+                    || entries
+                        .get(&row.key)
+                        .is_some_and(|entry| entry.locator.is_some()))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let token = ui.borrow_mut().resolve_gate.begin();
+    let (tx, rx) = std::sync::mpsc::channel();
+    ui.borrow_mut().resolve_rx = Some(rx);
+    if recording {
+        let config = config_value(wiring);
+        let primary = recordings_dir(&wiring.persist)
+            .to_string_lossy()
+            .into_owned();
+        let keys: Vec<(usize, String)> = targets
+            .iter()
+            .map(|&index| (index, snapshot[index].key.clone()))
+            .collect();
+        let active = library_active_paths(wiring);
+        std::thread::spawn(move || {
+            let directories = iptv_core::recording_library::folders(&config, &primary);
+            let raw = config
+                .get("recording_playback_bookmarks")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let results: Vec<(usize, Result<Option<Channel>, String>)> = keys
+                .iter()
+                .map(|(index, key)| {
+                    (
+                        *index,
+                        Ok(iptv_core::recording_library::resolve_resume(
+                            key,
+                            &raw,
+                            &directories,
+                            &active,
+                        )),
+                    )
+                })
+                .collect();
+            let _ = tx.send((token, results));
+        });
+    } else {
+        let accounts = vod_accounts(&wiring.persist);
+        let jobs: Vec<(usize, String, iptv_core::bookmarks::Bookmark)> = targets
+            .iter()
+            .filter_map(|&index| {
+                entries
+                    .get(&snapshot[index].key)
+                    .map(|entry| (index, snapshot[index].key.clone(), entry.clone()))
+            })
+            .collect();
+        std::thread::spawn(move || {
+            let clients: Vec<(String, iptv_core::providers::XtreamClient, String)> = accounts
+                .iter()
+                .filter_map(|account| match account {
+                    ProviderAccount::Xtream(cfg) => {
+                        let provider_id = account.provider_id()?;
+                        Some((
+                            provider_id,
+                            iptv_core::providers::XtreamClient::new(cfg.clone()),
+                            String::new(),
+                        ))
+                    }
+                    ProviderAccount::Stalker(_) => None,
+                })
+                .collect();
+            let refs: Vec<(&str, &iptv_core::providers::XtreamClient, &str)> = clients
+                .iter()
+                .map(|(id, client, label)| (id.as_str(), client, label.as_str()))
+                .collect();
+            let results: Vec<(usize, Result<Option<Channel>, String>)> = jobs
+                .iter()
+                .map(|(index, key, bookmark)| {
+                    let result = match iptv_core::bookmarks::resolve_locator(key, bookmark, &refs) {
+                        iptv_core::bookmarks::LocatorResolution::Found(channel) => {
+                            Ok(Some(channel))
+                        }
+                        iptv_core::bookmarks::LocatorResolution::TemporaryFailure(error) => {
+                            Err(error)
+                        }
+                        _ => Ok(None),
+                    };
+                    (*index, result)
+                })
+                .collect();
+            let _ = tx.send((token, results));
+        });
+    }
+}
+
+/// Apply a finished lazy resolution on the dialog timer:
+/// stale completions (superseded by a newer spawn) are
+/// dropped by the resolve gate.
+fn cw_poll_resolution(
+    ui: &Rc<RefCell<CwUi>>,
+    rows: &Rc<RefCell<Vec<CwRow>>>,
+    list: ListBox,
+    dstatus: Status,
+) {
+    let message = {
+        let mut guard = ui.borrow_mut();
+        match guard.resolve_rx.take() {
+            Some(rx) => match rx.try_recv() {
+                Ok(done) => Some(done),
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    guard.resolve_rx = Some(rx);
+                    None
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+            },
+            None => None,
+        }
+    };
+    let Some((token, results)) = message else {
+        return;
+    };
+    if !ui.borrow().resolve_gate.accept(token) {
+        return;
+    }
+    let mut first: Option<usize> = None;
+    let mut temporary = false;
+    {
+        let mut guard = rows.borrow_mut();
+        for (index, result) in results {
+            let Some(row) = guard.get_mut(index) else {
+                continue;
+            };
+            first.get_or_insert(index);
+            match result {
+                Ok(Some(channel)) => {
+                    if row.title.starts_with("Previously saved content") {
+                        row.title.clone_from(&channel.name);
+                    }
+                    row.channel = Some(channel);
+                    row.availability = "Available".to_string();
+                }
+                Ok(None) => {
+                    row.availability = "Unavailable or ambiguous".to_string();
+                }
+                Err(_) => {
+                    temporary = true;
+                    row.availability = "Provider unavailable — try again".to_string();
+                }
+            }
+        }
+    }
+    render_cw_rows(&rows.borrow(), list);
+    if let Some(index) = first {
+        list.set_selection(u32::try_from(index).unwrap_or(0), true);
+    }
+    if temporary {
+        dstatus.set_label("Provider unavailable — try again");
+    }
 }
 
 /// Save one store mutation through the async writer
@@ -22945,9 +23378,9 @@ fn choose_recording_position(
         ))
         .build();
     let copy = Button::builder(&panel).with_label("Copy &Details").build();
-    copy.set_accessibility_label("Copy Details");
+    copy.set_accessibility_label(&tr("Copy Details"));
     let close = Button::builder(&panel).with_label("&Close").build();
-    close.set_accessibility_label("Close");
+    close.set_accessibility_label(&tr("Close"));
     let play = Button::builder(&panel)
         .with_label(&tr("Play from This Time"))
         .build();
@@ -23208,7 +23641,7 @@ fn open_recording_library(wiring: &Wiring, main_status: Status) {
     let export_list = Button::builder(&panel)
         .with_label(&tr("Export List to CSV..."))
         .build();
-    export_list.set_accessibility_label("Export List to CSV...");
+    export_list.set_accessibility_label(&tr("Export List to CSV..."));
     let close = Button::builder(&panel).with_label(&tr("Close")).build();
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&search_label, 0, SizerFlag::All, 4);
@@ -23772,6 +24205,8 @@ fn open_continue_watching(wiring: &Wiring, status: Status) {
         pending_status: None,
         old_keys: Vec::new(),
         writer_rx: None,
+        resolve_gate: iptv_core::bookmarks::ResumeResolveGate::new(),
+        resolve_rx: None,
     }));
     let rows = Rc::new(RefCell::new(cw_build_rows(wiring, "playback_bookmarks")));
     render_cw_rows(&rows.borrow(), list);
@@ -23808,41 +24243,35 @@ fn open_continue_watching(wiring: &Wiring, status: Status) {
 /// dialog status, and keep the selection on the checked row.
 fn cw_check_availability(
     wiring: &Wiring,
+    ui: &Rc<RefCell<CwUi>>,
     rows: &Rc<RefCell<Vec<CwRow>>>,
     index: usize,
     list: ListBox,
     dstatus: Status,
 ) {
     dstatus.set_label("Checking saved content\u{2026}");
+    // Issue #216: recordings rows resolve on the resolution
+    // thread (directory scan), and a VOD row the catalogue
+    // cannot answer resolves through its stored locator there
+    // too. Only the in-memory catalogue check stays here.
+    let recording = rows.borrow().get(index).is_some_and(|row| row.recording);
+    if recording {
+        cw_spawn_row_resolution(wiring, ui, rows);
+        return;
+    }
     let mut guard = rows.borrow_mut();
     let Some(row) = guard.get_mut(index) else {
         return;
     };
-    // PR #36: recordings rows re-resolve through the library;
-    // Video on Demand rows against the current catalogue.
-    let resolved = if row.recording {
-        let config = config_value(wiring);
-        let primary = recordings_dir(&wiring.persist)
-            .to_string_lossy()
-            .into_owned();
-        let directories = iptv_core::recording_library::folders(&config, &primary);
-        let entries_json = wiring
-            .persist
-            .config
-            .borrow()
-            .value("recording_playback_bookmarks")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        iptv_core::recording_library::resolve_resume(
-            &row.key,
-            &entries_json,
-            &directories,
-            &library_active_paths(wiring),
-        )
-    } else {
+    let resolved = {
         let fresh = wiring.browser.borrow().all_channels();
         iptv_core::bookmarks::find_current(&row.key, &fresh)
     };
+    if resolved.is_none() {
+        drop(guard);
+        cw_spawn_row_resolution(wiring, ui, rows);
+        return;
+    }
     if let Some(channel) = resolved {
         if row.title.starts_with("Previously saved content") {
             row.title.clone_from(&channel.name);
@@ -23959,12 +24388,13 @@ fn wire_continue_watching(
     });
     let wiring_c = clone_wiring(wiring);
     let rows_c = Rc::clone(rows);
+    let ui_c = Rc::clone(ui);
     check.on_click(move |_| {
         let Some(index) = selected(list) else {
             dstatus.set_label("Choose a saved position to check first.");
             return;
         };
-        cw_check_availability(&wiring_c, &rows_c, index, list, dstatus);
+        cw_check_availability(&wiring_c, &ui_c, &rows_c, index, list, dstatus);
     });
     // PR #36: Remove and Clear All mutate the ACTIVE store
     // through the async writer; the rows refresh when the
@@ -24050,6 +24480,7 @@ fn wire_continue_watching(
     let ui_t = Rc::clone(ui);
     timer.on_tick(move |_| {
         cw_poll_writer(&wiring_t, &ui_t, &rows_t, list, dstatus, type_choice);
+        cw_poll_resolution(&ui_t, &rows_t, list, dstatus);
     });
     let _ = timer.start(100, false);
     let timer_close = Rc::clone(&timer);
@@ -25252,9 +25683,9 @@ fn open_saved_searches_dialog(wiring: &Wiring, _frame: Frame, list: ListCtrl, st
     }
     layout.add_sizer(&buttons, 0, SizerFlag::Expand, 0);
     panel.set_sizer(layout, true);
-    bind_f1_help(&dialog, wiring, "personal-tools", status);
-    bind_f1_help(&rules_list, wiring, "personal-tools", status);
-    bind_f1_help(&matches_list, wiring, "personal-tools", status);
+    bind_f1_help(&dialog, wiring, "saved-programme-searches", status);
+    bind_f1_help(&rules_list, wiring, "saved-programme-searches", status);
+    bind_f1_help(&matches_list, wiring, "saved-programme-searches", status);
     let list_wiring = clone_wiring(wiring);
     rules_list.bind_internal(EventType::COMMAND_LISTBOX_SELECTED, move |_| {
         render_saved_searches(
@@ -25500,8 +25931,8 @@ fn edit_saved_rule(
     scope.set_selection(0);
     let ok = Button::builder(&panel).with_label("&OK").build();
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    bind_f1_help(&dialog, wiring, "personal-tools", status);
-    bind_f1_help(&search, wiring, "personal-tools", status);
+    bind_f1_help(&dialog, wiring, "saved-programme-searches", status);
+    bind_f1_help(&search, wiring, "saved-programme-searches", status);
     let layout = BoxSizer::builder(Orientation::Vertical).build();
     layout.add(&search_label, 0, SizerFlag::All, 8);
     layout.add(&search, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -26180,7 +26611,7 @@ fn open_reminders_dialog(wiring: &Wiring, main_status: Status) {
     let export = Button::builder(&panel)
         .with_label("Export to &Calendar...")
         .build();
-    export.set_accessibility_label("Export to Calendar...");
+    export.set_accessibility_label(&tr("Export to Calendar..."));
     let refresh = Button::builder(&panel).with_label("&Refresh").build();
     // PR #44: review guide-driven reminder time changes, and
     // the after-update notification opt-in.
@@ -26302,7 +26733,7 @@ fn open_conflict_dialog(wiring: &Wiring, job: &iptv_core::dvr::DvrJob, main_stat
         .with_title("Recording Conflict")
         .with_size(Size::new(560, 320))
         .build();
-    frame.set_accessibility_label("Recording Conflict");
+    frame.set_accessibility_label(&tr("Recording Conflict"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let text = StaticText::builder(&panel)
@@ -26311,19 +26742,19 @@ fn open_conflict_dialog(wiring: &Wiring, job: &iptv_core::dvr::DvrJob, main_stat
             job.wait_reason
         ))
         .build();
-    text.set_accessibility_label("Conflict details");
+    text.set_accessibility_label(&tr("Conflict details"));
     let keep = Button::builder(&panel)
         .with_label("&Keep Watching and Wait")
         .build();
-    keep.set_accessibility_label("Keep watching and wait");
+    keep.set_accessibility_label(&tr("Keep watching and wait"));
     let swap = Button::builder(&panel)
         .with_label("&Stop Playback and Record")
         .build();
-    swap.set_accessibility_label("Stop playback and record");
+    swap.set_accessibility_label(&tr("Stop playback and record"));
     let cancel = Button::builder(&panel)
         .with_label("Cancel &This Recording")
         .build();
-    cancel.set_accessibility_label("Cancel this recording");
+    cancel.set_accessibility_label(&tr("Cancel this recording"));
     let close = Button::builder(&panel).with_label("C&lose").build();
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&text, 0, SizerFlag::All, 8);
@@ -26981,9 +27412,9 @@ fn prompt_recording_times(
     }
     days.enable(!running && !series);
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&channel_label, 0, SizerFlag::Expand | SizerFlag::All, 6);
     for (label, field) in [
@@ -28422,7 +28853,7 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
         .with_title("Scheduled Recordings")
         .with_size(Size::new(850, 430))
         .build();
-    frame.set_accessibility_label("Scheduled Recordings");
+    frame.set_accessibility_label(&tr("Scheduled Recordings"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let ui = ScheduledUi::default();
@@ -28450,7 +28881,7 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
     let list = ListCtrl::builder(&panel)
         .with_style(ListCtrlStyle::Report)
         .build();
-    list.set_accessibility_label("Scheduled recordings");
+    list.set_accessibility_label(&tr("Scheduled recordings"));
     list.insert_column(0, "Time", ListColumnFormat::Left, 210);
     list.insert_column(1, "Title", ListColumnFormat::Left, 230);
     list.insert_column(2, "Channel", ListColumnFormat::Left, 180);
@@ -28485,7 +28916,7 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No items yet.")
         .build();
-    details.set_accessibility_label("Dialog status");
+    details.set_accessibility_label(&tr("Dialog status"));
     let dstatus = Status {
         label: status_label,
         details,
@@ -28530,15 +28961,15 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
     let resolve_conflict = Button::builder(&panel)
         .with_label("&Resolve Conflict...")
         .build();
-    resolve_conflict.set_accessibility_label("Resolve recording conflict");
+    resolve_conflict.set_accessibility_label(&tr("Resolve recording conflict"));
     // PR #36: Edit Times... and Recording Conflicts... join
     // the dialog, in Python's order.
     let edit_times = Button::builder(&panel).with_label("Edit &Times...").build();
-    edit_times.set_accessibility_label("Edit Times...");
+    edit_times.set_accessibility_label(&tr("Edit Times..."));
     let view_conflicts = Button::builder(&panel)
         .with_label("Recording &Conflicts...")
         .build();
-    view_conflicts.set_accessibility_label("Recording Conflicts...");
+    view_conflicts.set_accessibility_label(&tr("Recording Conflicts..."));
     let repeat_weekdays = Button::builder(&panel)
         .with_label(&tr("Repeat on Weekdays..."))
         .build();
@@ -29342,7 +29773,7 @@ fn launch_staged_capture(
         witness,
     );
     let cmd = recording::ffmpeg_command(
-        "ffmpeg",
+        &iptv_core::ffmpeg::ffmpeg_path(),
         &staged.url,
         &part.to_string_lossy(),
         &format,
@@ -29353,7 +29784,9 @@ fn launch_staged_capture(
             )),
             force_format: recording::format_muxer(extension).map(str::to_string),
             show_stats: true,
-            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime("ffmpeg"),
+            log_datetime: iptv_core::recording_log::ffmpeg_supports_log_datetime(
+                &iptv_core::ffmpeg::ffmpeg_path(),
+            ),
             audio_track,
             audio_track_count,
             ..recording::FfmpegOptions::default()
@@ -29978,12 +30411,12 @@ fn open_recording_limits(wiring: &Wiring, frame: Frame) {
     let dstatus = StaticText::builder(&panel)
         .with_label(&tr("Loading accounts..."))
         .build();
-    dstatus.set_accessibility_label("Status");
+    dstatus.set_accessibility_label(&tr("Status"));
     let save_button = Button::builder(&panel).with_label(&tr("Save")).build();
-    save_button.set_accessibility_label("Save");
+    save_button.set_accessibility_label(&tr("Save"));
     save_button.enable(false);
     let close_button = Button::builder(&panel).with_label(&tr("Close")).build();
-    close_button.set_accessibility_label("Close");
+    close_button.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&list_label, 0, SizerFlag::All, 8);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 8);
@@ -30720,7 +31153,7 @@ fn open_audio_prefs(wiring: &Wiring, status: Status) {
         .with_title("Preferred Audio Track")
         .with_size(Size::new(560, 360))
         .build();
-    frame.set_accessibility_label("Preferred Audio Track");
+    frame.set_accessibility_label(&tr("Preferred Audio Track"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     // N24: Python's dialog order — the explanation, the
@@ -30754,7 +31187,9 @@ fn open_audio_prefs(wiring: &Wiring, status: Status) {
                 .join(", "),
         )
         .build();
-    keywords.set_accessibility_label("Preferred track names or languages, most wanted first:");
+    keywords.set_accessibility_label(&tr(
+        "Preferred track names or languages, most wanted first:",
+    ));
     let hint = StaticText::builder(&panel)
         .with_label("Separate them with commas, for example: audio description, English. A track is used when its name contains one of these words. Leave this empty to keep whatever track the channel starts on.")
         .build();
@@ -30804,7 +31239,7 @@ fn open_whats_new(wiring: &Wiring, status: Status) {
         let toggle = Button::builder(&panel)
             .with_label(&tr("Show older releases"))
             .build();
-        toggle.set_accessibility_label("Show older releases");
+        toggle.set_accessibility_label(&tr("Show older releases"));
         let shown = Rc::new(std::cell::Cell::new(false));
         let details = dstatus.details;
         let handle = toggle;
@@ -30900,7 +31335,7 @@ fn open_shutdown_countdown(wiring: &Wiring, status: Status) {
         .with_title("Shut Down After Recordings")
         .with_size(Size::new(440, 240))
         .build();
-    frame.set_accessibility_label("Shut Down After Recordings");
+    frame.set_accessibility_label(&tr("Shut Down After Recordings"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let label = StaticText::builder(&panel)
@@ -31454,6 +31889,37 @@ fn suffix_result_matches(
 
 #[cfg(test)]
 mod tests {
+    use super::{update_handoff_decision, UpdateHandoff};
+
+    #[test]
+    fn update_handoff_defers_while_work_is_active() {
+        // Nothing running: the install may proceed.
+        assert_eq!(
+            update_handoff_decision(0, false, false),
+            UpdateHandoff::Proceed
+        );
+        // Each kind of work defers on its own.
+        assert_eq!(
+            update_handoff_decision(1, false, false),
+            UpdateHandoff::Defer
+        );
+        assert_eq!(
+            update_handoff_decision(0, true, false),
+            UpdateHandoff::Defer
+        );
+        assert_eq!(
+            update_handoff_decision(0, false, true),
+            UpdateHandoff::Defer
+        );
+        // Work that started while the update downloaded: the
+        // decision is re-taken at install time with the counts
+        // as they are then, so it still defers.
+        assert_eq!(
+            update_handoff_decision(2, true, false),
+            UpdateHandoff::Defer
+        );
+    }
+
     #[test]
     fn issue_link_carries_title_body_and_version() {
         let url = super::issue_url("Photo & video", "Line 1\nПривет");

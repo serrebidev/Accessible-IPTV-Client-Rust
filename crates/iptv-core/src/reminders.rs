@@ -104,6 +104,18 @@ pub fn reminders_path(schedule_path: &std::path::Path) -> std::path::PathBuf {
     schedule_path.with_file_name("programme-reminders.json")
 }
 
+/// Discover the reminder store across the per-user directory
+/// and the loaded config file's directory, the same discovery
+/// as the DVR schedule (Python keeps both per-user even for
+/// portable settings).
+#[must_use]
+pub fn discover_reminders_path(
+    config_file: &std::path::Path,
+    user_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    crate::dvr::discover_store(config_file, user_dir, "programme-reminders.json").path
+}
+
 /// What reading the reminder file gave.
 #[derive(Debug, Default)]
 pub struct ReminderLoad {
@@ -982,6 +994,29 @@ pub fn find_channel_for_reminder<'a>(
     found
 }
 
+/// The identity a reminder-play resolution was dispatched
+/// under (port of the identity checks in Python's
+/// `_play_reminder_channel` completion): the request number,
+/// the playback generation, and the catalogue model's address.
+/// A completion may act only when every part still matches —
+/// a newer request, any play or stop since dispatch, or a
+/// catalogue reload retires it, and its channel is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReminderPlayStamp {
+    pub request: u64,
+    pub play_generation: u64,
+    pub catalogue: usize,
+}
+
+impl ReminderPlayStamp {
+    /// Whether a completion carrying this stamp still describes
+    /// the world it was dispatched in.
+    #[must_use]
+    pub fn is_current(self, current: Self) -> bool {
+        self == current
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1275,6 +1310,32 @@ mod tests {
         let mut expired = reminder;
         expired.status = ReminderStatus::Expired;
         assert_eq!(display_status(&expired, now), "Expired");
+    }
+
+    #[test]
+    fn reminder_play_stamp_drops_stale_completions() {
+        let dispatched = ReminderPlayStamp {
+            request: 7,
+            play_generation: 3,
+            catalogue: 42,
+        };
+        // The same world: the completion acts.
+        assert!(dispatched.is_current(dispatched));
+        // A newer reminder-play request supersedes it.
+        assert!(!dispatched.is_current(ReminderPlayStamp {
+            request: 8,
+            ..dispatched
+        }));
+        // Any play or stop since dispatch retires it.
+        assert!(!dispatched.is_current(ReminderPlayStamp {
+            play_generation: 4,
+            ..dispatched
+        }));
+        // A catalogue reload (a new model) retires it.
+        assert!(!dispatched.is_current(ReminderPlayStamp {
+            catalogue: 43,
+            ..dispatched
+        }));
     }
 
     #[test]

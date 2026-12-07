@@ -488,3 +488,19 @@ Ajuda > Sobre… mostra a versão em uso e linka ambos. Ao relatar um problema, 
 Se o navegador não abrir o relato, tente novamente ou use a opção de copiar o relato para preservar o título e a descrição.
 
 Ajuda > Reportar um problema pede um título de uma linha e uma descrição do que fez, do que aconteceu e do que esperava, e depois abre a página de problemas no seu navegador com ambos os textos e a versão do programa. Inicie sessão lá e prima Criar para enviar; o último passo é seu porque a página precisa da sua própria conta. Se o navegador não conseguir abrir o relatório, escolha **Tentar novamente** ou **Copiar relatório** para manter o título e a descrição em vez de os perder.
+
+## Ferramentas pessoais {#personal-tools}
+
+Em uma lista de favoritos nomeada, selecione um canal indisponível e escolha Vincular novamente o canal indisponível. Busque o canal substituto e confirme. A posição na lista é preservada.
+
+Exibir > Histórico de notificações mantém as últimas 200 notificações enfileiradas na sessão atual. Selecione uma entrada para ler Detalhes; Atualizar recarrega a lista e Copiar detalhes copia o texto. Credenciais reconhecíveis em URLs e linhas de autenticação são ocultadas no histórico e no texto copiado. Isso não garante que qualquer mensagem esteja livre de dados privados. Limpar histórico pede confirmação. O histórico é descartado ao fechar o aplicativo; os arquivos de log existentes não são alterados.
+
+O salvamento de lembretes e histórico de pesquisas, a criptografia de backups e suas operações com arquivos ocorrem em segundo plano. Falhas de escrita preservam os dados anteriores. Entradas com estado inválido são ignoradas após preservar o arquivo original; se isso falhar, as alterações são bloqueadas. O índice das gravações possui o mesmo limite de tamanho para leitura e escrita; uma substituição grande demais não sobrescreve o índice anterior.
+
+- Ver > Listas de favoritos gere até 50 listas com nome e 2000 canais por lista, separadas dos favoritos existentes. Selecione um canal antes de abrir a janela para o adicionar. Mover para cima/baixo ou Ctrl+Up/Down altera a ordem. Canais ausentes ficam na lista, mas só podem ser reproduzidos quando regressarem.
+
+## Pesquisas de programas guardadas {#saved-programme-searches}
+
+Mantenha o aplicativo aberto para gravações agendadas, lembretes e alertas de pesquisas salvas. Lembretes e alertas de pesquisa não reativam o computador. As gravações podem solicitar um temporizador de ativação no Windows se a opção descrita em Gravações agendadas estiver ativada.
+
+- Ver > Pesquisas de programas guardadas guarda até 30 pesquisas em títulos ou descrições, em todos os canais, no selecionado ou numa cópia dos canais de uma lista de favoritos. Após importar o guia e a cada 15 minutos pesquisa os próximos 14 dias. Cada pesquisa mostra até 500 resultados; restrinja pesquisas truncadas. As definições de anúncios controlam os novos resultados, que permitem criar lembretes ou gravações.
