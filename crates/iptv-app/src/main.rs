@@ -709,6 +709,16 @@ struct Wiring {
     /// An export is in flight; a second export request is
     /// refused politely instead of racing the first.
     backup_export_pending: Rc<std::cell::Cell<bool>>,
+    /// A finished reminder-play resolution: the stamp it was
+    /// dispatched under and the channel it found, drained by
+    /// the main poll. The catalogue scan runs on a worker
+    /// (Python's `_play_reminder_channel`), never on the GUI
+    /// thread.
+    reminder_play_outcome:
+        Arc<Mutex<Option<(iptv_core::reminders::ReminderPlayStamp, Option<Channel>)>>>,
+    /// The newest reminder-play request number; dispatching a
+    /// new one retires any in-flight resolution.
+    reminder_play_seq: Rc<std::cell::Cell<u64>>,
     search_last_scan: Rc<std::cell::Cell<f64>>,
     reminders: Rc<RefCell<Vec<Reminder>>>,
     provider_worker: Rc<ProviderWorker>,
@@ -1584,6 +1594,8 @@ fn bind_browser(
         search_pending: Rc::new(std::cell::Cell::new(false)),
         backup_export_outcome: Arc::new(Mutex::new(None)),
         backup_export_pending: Rc::new(std::cell::Cell::new(false)),
+        reminder_play_outcome: Arc::new(Mutex::new(None)),
+        reminder_play_seq: Rc::new(std::cell::Cell::new(0)),
         // Python's first scan lands 30 s after startup
         // (`wx.CallLater(30000, ...)`); the 60 s tick picks it up.
         search_last_scan: Rc::new(std::cell::Cell::new(now_seconds() - 900.0 + 30.0)),
@@ -2347,6 +2359,7 @@ fn bind_completion(frame: Frame, wiring: &Wiring, controls: Controls) {
         auto_continuation_poll(&completed, status);
         poll_recordings(&completed, frame, status);
         poll_vod(&completed, status);
+        poll_reminder_play(&completed, status);
         poll_cast(&completed, status);
         poll_downloads(&completed, status);
         poll_account_info(&completed, &frame, status);
@@ -3874,7 +3887,70 @@ fn apply_alert_choice(
 /// with Open Channel resolving the uniquely matching channel
 /// (Python's delivery dialog).
 #[allow(clippy::too_many_lines)] // the PR #55 snapshot guard passes the shown reminder to every answer site
-fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
+/// Dispatch a reminder's Open Channel resolution to a worker
+/// (Python's `_play_reminder_channel`): the catalogue model is
+/// shared by Arc, the scan runs off the GUI thread, and the
+/// completion carries the stamp it was dispatched under so the
+/// poll can drop it when the world has moved on.
+fn dispatch_reminder_play(wiring: &Wiring, reminder: &Reminder) {
+    if wiring.closing_application.get() {
+        return;
+    }
+    let request = wiring.reminder_play_seq.get() + 1;
+    wiring.reminder_play_seq.set(request);
+    let model = wiring.browser.borrow().catalogue_model();
+    let stamp = iptv_core::reminders::ReminderPlayStamp {
+        request,
+        play_generation: wiring.player.borrow().play_generation,
+        catalogue: std::sync::Arc::as_ptr(&model) as usize,
+    };
+    let outcome = Arc::clone(&wiring.reminder_play_outcome);
+    let reminder = reminder.clone();
+    std::thread::spawn(move || {
+        let found =
+            iptv_core::reminders::find_channel_for_reminder(&reminder, model.channels()).cloned();
+        if let Ok(mut slot) = outcome.lock() {
+            *slot = Some((stamp, found));
+        }
+    });
+    let _ = wiring.timer.start(50, false);
+}
+
+/// Act on a finished reminder-play resolution (main poll): a
+/// completion whose stamp no longer matches — a newer request,
+/// a play or stop since dispatch, a catalogue reload, or the
+/// app closing — is dropped silently, as Python's completion
+/// drops it.
+fn poll_reminder_play(wiring: &Wiring, status: Status) {
+    let outcome = wiring
+        .reminder_play_outcome
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    let Some((stamp, found)) = outcome else {
+        return;
+    };
+    let current = iptv_core::reminders::ReminderPlayStamp {
+        request: wiring.reminder_play_seq.get(),
+        play_generation: wiring.player.borrow().play_generation,
+        catalogue: std::sync::Arc::as_ptr(&wiring.browser.borrow().catalogue_model()) as usize,
+    };
+    if wiring.closing_application.get() || !stamp.is_current(current) {
+        return;
+    }
+    match found {
+        Some(channel) => play_channel(
+            &wiring.player,
+            &wiring.persist,
+            &wiring.media_probe,
+            &channel,
+            status,
+        ),
+        None => status.set_label("Channel not found."),
+    }
+}
+
+fn open_reminder_window(wiring: &Wiring, _status: Status, reminder: &Reminder) {
     wiring.reminder_window_open.set(true);
     let frame = Frame::builder()
         .with_title("Programme Reminder")
@@ -3935,20 +4011,7 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
         acknowledge_reminder(&wiring_o, &reminder_id, Some(&reminder_open));
         wiring_o.reminder_window_open.set(false);
         frame.hide();
-        let channels = wiring_o.browser.borrow().all_channels();
-        match iptv_core::reminders::find_channel_for_reminder(&reminder_open, &channels) {
-            Some(channel) => {
-                let channel = channel.clone();
-                play_channel(
-                    &wiring_o.player,
-                    &wiring_o.persist,
-                    &wiring_o.media_probe,
-                    &channel,
-                    status,
-                );
-            }
-            None => status.set_label("Channel not found."),
-        }
+        dispatch_reminder_play(&wiring_o, &reminder_open);
     });
     if let Some(button) = &snooze_button {
         let wiring_s = clone_wiring(wiring);
@@ -7562,6 +7625,8 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         search_pending: Rc::clone(&wiring.search_pending),
         backup_export_outcome: Arc::clone(&wiring.backup_export_outcome),
         backup_export_pending: Rc::clone(&wiring.backup_export_pending),
+        reminder_play_outcome: Arc::clone(&wiring.reminder_play_outcome),
+        reminder_play_seq: Rc::clone(&wiring.reminder_play_seq),
         search_last_scan: Rc::clone(&wiring.search_last_scan),
         reminders: Rc::clone(&wiring.reminders),
         provider_worker: Rc::clone(&wiring.provider_worker),
