@@ -130,7 +130,7 @@ jobs:
       # The guides are platform-independent files, so one leg
       # gates them for all three packages.
       - name: Help topic gate (macOS)
-        if: runner.os == macOS
+        if: runner.os == 'macOS'
         run: python3 tools/check-help-topics.py
 
       - name: Gates
