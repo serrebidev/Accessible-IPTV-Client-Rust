@@ -413,6 +413,13 @@ mod pipe {
         handle: Handle,
     }
 
+    // SAFETY: a Windows pipe handle is a kernel handle, valid from
+    // any thread; the session serializes access (the reader thread
+    // reads while the owner may close to unblock it), exactly the
+    // sharing the Python transport relies on.
+    #[allow(unsafe_code)] // audited exception: see the SAFETY note above
+    unsafe impl Send for PipeConn {}
+
     impl PipeConn {
         #[allow(unsafe_code)] // audited exception: SAFETY notes inside
         pub fn connect(endpoint: &str) -> io::Result<Self> {
