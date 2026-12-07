@@ -1388,10 +1388,16 @@ superseded: Rust now decodes legacy files in the UI language's
 codepage with the full named entity set; the recorded divergence is
 that Python detects with chardet while Rust selects by UI language.
 
-Still open after Slice A: Slice B — persistent Cast Connect with
+Closed by Slice B (v0.4.57, validation
+0127-parity-216-slice-b.md): persistent Cast Connect with
 receiver-confirmed handoff and channel switching, Kodi
-discovery/dispatch, native Sonos, bounded media probing and the
-direct/remux/transcode ladder, frozen-receiver recovery, per-session
-MPV IPC subtitle consumer. Slice C — AirPlay/RAOP, tracked
+discovery/dispatch, native Sonos with the speaker MP3 route,
+bounded media probing, the Chromecast direct/relay ladder with
+frozen-receiver recovery, and the per-session MPV IPC subtitle
+consumer. Recorded divergences: the HLS relay is minimal next to
+Python's full relay ladder (no native-HLS sibling attempt),
+frozen-receiver recovery makes one attempt where Python retries
+indefinitely, and MPV observations feed speech only, not cue
+review. Still open after Slice B: Slice C — AirPlay/RAOP, tracked
 separately. Owner-heard NVDA acceptance and physical receivers
 remain separate evidence under ADR 0004, unchanged.
