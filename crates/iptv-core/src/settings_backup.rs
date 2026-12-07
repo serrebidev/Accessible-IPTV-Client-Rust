@@ -554,6 +554,7 @@ fn sync_directory(directory: &std::path::Path) -> std::io::Result<()> {
 
 /// Non-POSIX: directory sync is a no-op, as in Python.
 #[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)] // Signature mirrors the POSIX variant; callers share one path.
 fn sync_directory(_directory: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }

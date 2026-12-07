@@ -189,6 +189,7 @@ fn conn_clone(conn: &IpcConn) -> std::io::Result<IpcConn> {
 }
 
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)] // Signature mirrors the Unix variant, whose clone can fail.
 fn conn_clone(conn: &IpcConn) -> std::io::Result<IpcConn> {
     Ok(conn.clone_handle())
 }
@@ -353,8 +354,8 @@ fn run_session(
 #[cfg(windows)]
 mod pipe {
     //! Windows named-pipe client through kernel32, mirroring the
-    //! Python `_Transport` pipe operations (CreateFileW connect,
-    //! PeekNamedPipe-polled reads, WriteFile, CloseHandle). This
+    //! Python `_Transport` pipe operations (`CreateFileW` connect,
+    //! `PeekNamedPipe`-polled reads, `WriteFile`, `CloseHandle`). This
     //! platform path is not compiled on the macOS build host; it
     //! follows the audited FFI pattern of `i18n::windows_ui_language`.
 
@@ -362,8 +363,8 @@ mod pipe {
     use std::io;
     use std::os::windows::ffi::OsStrExt;
 
-    type Handle = isize;
-    const INVALID_HANDLE: Handle = -1;
+    type Handle = *mut core::ffi::c_void;
+    const INVALID_HANDLE: Handle = std::ptr::without_provenance_mut(usize::MAX);
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
     const OPEN_EXISTING: u32 = 3;
@@ -404,7 +405,7 @@ mod pipe {
         fn CloseHandle(handle: Handle) -> i32;
     }
 
-    /// An owned pipe handle. Reads poll with PeekNamedPipe like
+    /// An owned pipe handle. Reads poll with `PeekNamedPipe` like
     /// the Python transport, so a blocked reader does not exist:
     /// `Read` yields would-block when nothing is available and
     /// the session loop's line reader retries.
@@ -413,6 +414,7 @@ mod pipe {
     }
 
     impl PipeConn {
+        #[allow(unsafe_code)] // audited exception: SAFETY notes inside
         pub fn connect(endpoint: &str) -> io::Result<Self> {
             let wide: Vec<u16> = OsStr::new(endpoint)
                 .encode_wide()
@@ -428,7 +430,7 @@ mod pipe {
                     std::ptr::null(),
                     OPEN_EXISTING,
                     0,
-                    0,
+                    std::ptr::null_mut(),
                 )
             };
             if handle == INVALID_HANDLE {
@@ -443,6 +445,7 @@ mod pipe {
             }
         }
 
+        #[allow(unsafe_code)] // audited exception: SAFETY note inside
         pub fn close(&self) {
             // SAFETY: the handle came from CreateFileW. Closing
             // is idempotent at the session level: the session
@@ -455,6 +458,7 @@ mod pipe {
     }
 
     impl io::Read for PipeConn {
+        #[allow(unsafe_code)] // audited exception: SAFETY notes inside
         fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
             let mut available: u32 = 0;
             // SAFETY: only the available-count out-pointer is
@@ -465,7 +469,7 @@ mod pipe {
                     std::ptr::null_mut(),
                     0,
                     std::ptr::null_mut(),
-                    &mut available,
+                    &raw mut available,
                     std::ptr::null_mut(),
                 )
             };
@@ -485,7 +489,7 @@ mod pipe {
                     self.handle,
                     out.as_mut_ptr(),
                     want,
-                    &mut read,
+                    &raw mut read,
                     std::ptr::null_mut(),
                 )
             };
@@ -497,6 +501,7 @@ mod pipe {
     }
 
     impl io::Write for PipeConn {
+        #[allow(unsafe_code)] // audited exception: SAFETY note inside
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
             let mut written: u32 = 0;
             let len = u32::try_from(data.len()).unwrap_or(0);
@@ -507,7 +512,7 @@ mod pipe {
                     self.handle,
                     data.as_ptr(),
                     len,
-                    &mut written,
+                    &raw mut written,
                     std::ptr::null_mut(),
                 )
             };
@@ -526,6 +531,7 @@ mod pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
 
     #[test]
@@ -610,6 +616,7 @@ mod tests {
     /// A scripted fake MPV: accepts one connection, reads the two
     /// observe commands, then plays back `script` lines and holds
     /// or closes per `close_after`.
+    #[cfg(unix)]
     fn fake_mpv(
         endpoint: String,
         script: Vec<String>,
@@ -640,6 +647,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn session_emits_primary_once_suppresses_duplicates_and_handles_secondary() {
         let endpoint = session_endpoint();
         let server = fake_mpv(
@@ -690,6 +698,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn closed_session_emits_nothing_further() {
         let endpoint = session_endpoint();
         let server = fake_mpv(
