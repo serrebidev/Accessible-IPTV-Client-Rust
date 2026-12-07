@@ -549,6 +549,7 @@ pub enum CastKind {
     Chromecast,
     Kodi,
     Sonos,
+    AirPlay,
 }
 
 fn tag_text(body: &str, tag: &str) -> Option<String> {
@@ -2239,6 +2240,13 @@ pub fn normalize_request_headers(
 /// The mDNS service type Chromecast devices advertise.
 pub const GOOGLECAST_SERVICE: &str = "_googlecast._tcp.local.";
 
+/// The RAOP service type (pyatv scans it for `AirPlay` audio).
+pub const RAOP_SERVICE: &str = "_raop._tcp.local.";
+
+/// The `AirPlay` service type: pyatv scans it alongside RAOP
+/// and merges the two advertisements of one receiver.
+pub const AIRPLAY_SERVICE: &str = "_airplay._tcp.local.";
+
 /// The port a Cast device listens on when the advertisement
 /// does not say (Python's `info.port or 8009`).
 pub const DEFAULT_CAST_PORT: u16 = 8009;
@@ -2291,6 +2299,54 @@ pub fn chromecast_device(name: String, host: &str, port: u16, model: &str) -> Ca
         sink_mimes: Vec::new(),
         kind: CastKind::Chromecast,
     }
+}
+
+/// The device record for one resolved RAOP service. The
+/// control URL is the `host:port` endpoint the session dials;
+/// a receiver that offered only clear streaming (its `et`
+/// list was `0` alone) carries a `#clear` marker, since it
+/// must not be sent a wrapped key it never asked for.
+#[must_use]
+pub fn airplay_device(
+    name: String,
+    host: &str,
+    port: u16,
+    model: &str,
+    encrypt: bool,
+) -> CastDevice {
+    let endpoint = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    CastDevice {
+        name,
+        control_url: if encrypt {
+            endpoint
+        } else {
+            format!("{endpoint}#clear")
+        },
+        manufacturer: if model.is_empty() {
+            "AirPlay".to_string()
+        } else {
+            model.to_string()
+        },
+        sink_mimes: Vec::new(),
+        kind: CastKind::AirPlay,
+    }
+}
+
+/// Split an `AirPlay` device's stored endpoint into the host
+/// and port to dial and whether the session wraps its key
+/// (see `airplay_device`).
+#[must_use]
+pub fn airplay_endpoint(device: &CastDevice) -> Option<(String, u16, bool)> {
+    let (endpoint, encrypt) = match device.control_url.split_once('#') {
+        Some((endpoint, "clear")) => (endpoint, false),
+        _ => (device.control_url.as_str(), true),
+    };
+    let (host, port) = parse_cast_endpoint(endpoint)?;
+    Some((host, port, encrypt))
 }
 
 /// Split a stored `host:port` endpoint back into its parts; a
@@ -2363,6 +2419,104 @@ pub fn chromecast_discover(timeout_seconds: u64) -> Vec<CastDevice> {
     }
     let _ = daemon.stop_browse(GOOGLECAST_SERVICE);
     let _ = daemon.shutdown();
+    devices
+}
+
+/// Discover `AirPlay` receivers by browsing `_raop._tcp`
+/// with `_airplay._tcp` read alongside (port of
+/// `_scan_airplay`, which is pyatv's scan): a receiver is
+/// offered only when its RAOP service needs no pairing (see
+/// `raop::raop_usable`), a Sonos-shaped answer is dropped —
+/// its `AirPlay` path needs `MFi` hardware authentication and
+/// the native Sonos scan owns those speakers — and the
+/// companion `AirPlay` advertisement supplies the model when
+/// it names the same device id.
+#[must_use]
+pub fn airplay_discover(timeout_seconds: u64) -> Vec<CastDevice> {
+    let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        return Vec::new();
+    };
+    let Ok(receiver) = daemon.browse(RAOP_SERVICE) else {
+        return Vec::new();
+    };
+    let airplay_receiver = daemon.browse(AIRPLAY_SERVICE).ok();
+    let deadline = Instant::now() + Duration::from_secs(timeout_seconds);
+    let mut services: Vec<(crate::raop::RaopService, String, u16)> = Vec::new();
+    let mut companions: Vec<(String, String)> = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        if remaining.is_zero() {
+            break;
+        }
+        if let Some(airplay) = &airplay_receiver {
+            while let Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) = airplay.try_recv() {
+                let device_id = info.get_property_val_str("deviceid").unwrap_or("");
+                let model = info.get_property_val_str("model").unwrap_or("");
+                if !device_id.is_empty() {
+                    companions.push((device_id.to_string(), model.to_string()));
+                }
+            }
+        }
+        match receiver.recv_timeout(remaining) {
+            Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) => {
+                let mut properties = std::collections::BTreeMap::new();
+                for key in ["et", "pw", "am", "md", "cn", "da", "tp", "vs", "vn"] {
+                    if let Some(value) = info.get_property_val_str(key) {
+                        properties.insert(key.to_string(), value.to_string());
+                    }
+                }
+                let Some(service) = crate::raop::raop_service(info.get_fullname(), &properties)
+                else {
+                    continue;
+                };
+                let addresses: Vec<String> = info
+                    .get_addresses()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                let Some(host) = pick_cast_host(&addresses) else {
+                    continue;
+                };
+                services.push((service, host, info.get_port()));
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = daemon.stop_browse(RAOP_SERVICE);
+    let _ = daemon.stop_browse(AIRPLAY_SERVICE);
+    let _ = daemon.shutdown();
+    let mut devices: Vec<CastDevice> = Vec::new();
+    for (service, host, port) in services {
+        if !crate::raop::raop_usable(&service) {
+            continue;
+        }
+        let mut model = service.model.clone();
+        if let Some((_, companion_model)) = companions
+            .iter()
+            .find(|(device_id, _)| crate::raop::airplay_matches_raop(device_id, &service))
+        {
+            if !companion_model.is_empty() {
+                model.clone_from(companion_model);
+            }
+        }
+        if looks_like_sonos(&service.name, &model) {
+            continue;
+        }
+        let mut name = service.name.clone();
+        if devices.iter().any(|d: &CastDevice| d.name == name) {
+            name = format!("{name} ({host})");
+        }
+        let device = airplay_device(
+            name,
+            &host,
+            port,
+            &model,
+            crate::raop::raop_encrypts(&service),
+        );
+        if !devices.iter().any(|d| d.control_url == device.control_url) {
+            devices.push(device);
+        }
+    }
     devices
 }
 
@@ -2684,16 +2838,60 @@ fn chromecast_upkeep(session: &mut Option<ChromecastSession>) -> Option<CastEven
     }
 }
 
+/// Session upkeep for a live RAOP cast, between jobs: a
+/// stream that failed mid-cast reports through the same
+/// recovery path as a frozen Chromecast; one that simply
+/// ended (a finite stream) ends the session quietly, as
+/// Python's runner ending does.
+fn raop_upkeep(raop_session: &mut Option<crate::raop::RaopSession>) -> Option<CastEvent> {
+    let live = raop_session.as_ref()?;
+    let event = live
+        .take_failure()
+        .map(|failure| CastEvent::RecoveryFailed(live.device_name().to_string(), failure));
+    if event.is_some() || live.is_finished() {
+        *raop_session = None;
+    }
+    event
+}
+
+/// Play on an `AirPlay` receiver (the worker's dispatch arm
+/// for the kind): Python's play stops the current playback
+/// first, so a channel switch restarts the RAOP session on
+/// the same receiver. The session runs on its own thread
+/// from here; `start` returns once the receiver is playing,
+/// as Python's does.
+fn play_airplay(
+    raop_session: &mut Option<crate::raop::RaopSession>,
+    device: &CastDevice,
+    probed: &ProbedMedia,
+    url: &str,
+) -> Result<(), String> {
+    if let Some(old) = raop_session.take() {
+        old.stop();
+    }
+    let Some((host, port, encrypt)) = airplay_endpoint(device) else {
+        return Err("AirPlay device has no address".to_string());
+    };
+    // Python's `live`: a live source that is not audio-only
+    // reopens on drops.
+    let live = probed.is_live && probed.is_audio != Some(true);
+    let started = crate::raop::RaopSession::start(&device.name, &host, port, encrypt, url, live)?;
+    *raop_session = Some(started);
+    Ok(())
+}
+
 /// Run one play job against a device (the worker's dispatch,
 /// Python's per-kind branches in `CastingManager.play`): probe
 /// the source (bounded), run the codec probe when the source is
 /// a relay candidate — sequentially, never beside the media
 /// probe, which is the one-stream provider rule — decide the
 /// plan from the probe, and execute it.
+#[allow(clippy::too_many_arguments)] // the worker's three session slots travel together
 fn play_on_device(
     session: &mut Option<ChromecastSession>,
     proxy: &mut Option<crate::proxy::ProxyServer>,
     relay: &mut Option<HlsRelay>,
+    raop_session: &mut Option<crate::raop::RaopSession>,
     device: &CastDevice,
     url: &str,
     title: &str,
@@ -2802,6 +3000,7 @@ fn play_on_device(
             return settled;
         }
         CastKind::Kodi => kodi_play(&device.control_url, url, ("", "")),
+        CastKind::AirPlay => play_airplay(raop_session, device, &probed, url),
     };
     played.map(|()| name)
 }
@@ -3041,6 +3240,9 @@ impl CastWorker {
             // The Chromecast session lives here and only here:
             // its device handle is confined to this thread.
             let mut cc_session: Option<ChromecastSession> = None;
+            // The AirPlay session likewise lives here: its
+            // streaming thread is signalled only from this one.
+            let mut raop_session: Option<crate::raop::RaopSession> = None;
             // The worker's own stream proxy (speaker MP3 routes)
             // and the single active relay: one upstream
             // connection at a time, by construction.
@@ -3051,6 +3253,11 @@ impl CastWorker {
                     Ok(job) => job,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         if let Some(event) = chromecast_upkeep(&mut cc_session) {
+                            if event_sender.send(event).is_err() {
+                                break;
+                            }
+                        }
+                        if let Some(event) = raop_upkeep(&mut raop_session) {
                             if event_sender.send(event).is_err() {
                                 break;
                             }
@@ -3066,6 +3273,7 @@ impl CastWorker {
                         // unusable ZonePlayer duplicate, so the
                         // native Sonos scan replaces those entries.
                         let mut devices = chromecast_discover(4);
+                        devices.extend(airplay_discover(4));
                         devices.extend(
                             upnp_discover(4)
                                 .into_iter()
@@ -3083,10 +3291,16 @@ impl CastWorker {
                         title,
                         mime,
                     } => {
+                        if device.kind != CastKind::AirPlay {
+                            if let Some(old) = raop_session.take() {
+                                old.stop();
+                            }
+                        }
                         let result = play_on_device(
                             &mut cc_session,
                             &mut proxy,
                             &mut relay,
+                            &mut raop_session,
                             &device,
                             &url,
                             &title,
@@ -3106,6 +3320,11 @@ impl CastWorker {
                             }
                             CastKind::Kodi => kodi_stop(&device.control_url, ("", "")),
                             CastKind::Sonos => sonos_stop(&device),
+                            CastKind::AirPlay => {
+                                if let Some(live) = raop_session.take() {
+                                    live.stop();
+                                }
+                            }
                         }
                         CastEvent::Stopped(device.name.clone())
                     }
@@ -3190,6 +3409,25 @@ mod tests {
         let second = worker.play(device, "http://x/2".into(), "Two".into(), None);
         assert_ne!(first, second);
         assert!(second > first);
+    }
+
+    #[test]
+    fn airplay_devices_carry_their_endpoint_and_clear_marker() {
+        let encrypted = airplay_device("Den".into(), "192.168.1.9", 5000, "AirPort10,115", true);
+        assert_eq!(encrypted.kind, CastKind::AirPlay);
+        assert_eq!(
+            airplay_endpoint(&encrypted),
+            Some(("192.168.1.9".to_string(), 5000, true))
+        );
+        let clear = airplay_device("Den".into(), "192.168.1.9", 5000, "", false);
+        assert_eq!(clear.manufacturer, "AirPlay");
+        assert_eq!(
+            airplay_endpoint(&clear),
+            Some(("192.168.1.9".to_string(), 5000, false))
+        );
+        // An AirPlay receiver in this port is a speaker:
+        // sending it a picture is never worth doing.
+        assert!(!supports_video(&encrypted));
     }
 
     #[test]
