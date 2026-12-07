@@ -1540,7 +1540,10 @@ fn bind_browser(
             config: Rc::new(RefCell::new(loaded.config)),
             path: loaded.path,
             reminders: Rc::new(ReminderFile {
-                path: iptv_core::reminders::reminders_path(&dvr_path),
+                path: iptv_core::reminders::discover_reminders_path(
+                    &dvr_path,
+                    &iptv_core::config::user_config_dir(),
+                ),
                 ..ReminderFile::default()
             }),
         },

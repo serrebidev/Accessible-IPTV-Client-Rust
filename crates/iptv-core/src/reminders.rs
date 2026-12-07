@@ -104,6 +104,18 @@ pub fn reminders_path(schedule_path: &std::path::Path) -> std::path::PathBuf {
     schedule_path.with_file_name("programme-reminders.json")
 }
 
+/// Discover the reminder store across the per-user directory
+/// and the loaded config file's directory, the same discovery
+/// as the DVR schedule (Python keeps both per-user even for
+/// portable settings).
+#[must_use]
+pub fn discover_reminders_path(
+    config_file: &std::path::Path,
+    user_dir: &std::path::Path,
+) -> std::path::PathBuf {
+    crate::dvr::discover_store(config_file, user_dir, "programme-reminders.json").path
+}
+
 /// What reading the reminder file gave.
 #[derive(Debug, Default)]
 pub struct ReminderLoad {
