@@ -544,8 +544,32 @@ impl RestoreTargets {
     }
 }
 
+/// Python `full_backup.sync_directory`: fsync a directory so a
+/// rename into it is durable. POSIX only — Python checks
+/// `os.name` the same way and skips it elsewhere.
+#[cfg(unix)]
+fn sync_directory(directory: &std::path::Path) -> std::io::Result<()> {
+    std::fs::File::open(directory)?.sync_all()
+}
+
+/// Non-POSIX: directory sync is a no-op, as in Python.
+#[cfg(not(unix))]
+fn sync_directory(_directory: &std::path::Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Python `atomic_json`: a synced temp file renamed over `path`.
-fn atomic_json(path: &std::path::Path, value: &serde_json::Value) -> Result<(), String> {
+/// With `sync_dir`, the containing directory is synced after the
+/// rename (Python's restore-apply scope); a directory-sync
+/// failure after the rename has committed is logged, never
+/// raised — the write is already visible, so reporting the
+/// restore as refused would be a lie (Python's
+/// `_sync_committed_directory` semantics).
+fn atomic_json(
+    path: &std::path::Path,
+    value: &serde_json::Value,
+    sync_dir: bool,
+) -> Result<(), String> {
     let text = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     let directory = path
         .parent()
@@ -570,6 +594,14 @@ fn atomic_json(path: &std::path::Path, value: &serde_json::Value) -> Result<(), 
         let _ = std::fs::remove_file(&temporary);
         return Err(error.to_string());
     }
+    if sync_dir {
+        if let Err(error) = sync_directory(directory) {
+            crate::applog::warn(
+                "backup",
+                &format!("Could not sync directory after committing the restore: {error}"),
+            );
+        }
+    }
     Ok(())
 }
 
@@ -587,7 +619,7 @@ pub fn stage_restore(
     if serde_json::to_vec(&checked).map_or(usize::MAX, |b| b.len()) > MAX_BACKUP_BYTES {
         return Err("Backup file is too large.".to_string());
     }
-    atomic_json(&targets.pending(), &checked)
+    atomic_json(&targets.pending(), &checked, false)
 }
 
 /// Python `apply_pending`: finish a staged restore before anything
@@ -612,16 +644,18 @@ pub fn apply_pending(targets: &RestoreTargets, now: f64) -> Result<bool, String>
     let object = bundle.as_object().ok_or_else(|| BAD_BUNDLE.to_string())?;
     for (key, value) in object {
         match key.as_str() {
-            "config" => atomic_json(&targets.config, value)?,
+            "config" => atomic_json(&targets.config, value, true)?,
             "jobs" => atomic_json(
                 &targets.jobs,
                 &serde_json::json!({"version": 1, "jobs": restored_jobs(value, now)?}),
+                true,
             )?,
             "reminders" => atomic_json(
                 &targets.reminders,
                 &serde_json::json!({"version": 1, "reminders": value}),
+                true,
             )?,
-            "search_seen" => atomic_json(&targets.search_seen, value)?,
+            "search_seen" => atomic_json(&targets.search_seen, value, true)?,
             _ => {}
         }
     }
@@ -873,6 +907,54 @@ mod tests {
                 && j.repeat == "daily"));
         let reminders = crate::reminders::load_reminder_file(&targets.reminders);
         assert_eq!(reminders.rows.len(), 1);
+        assert!(targets.search_seen.exists());
+        assert_eq!(apply_pending(&targets, now), Ok(false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn sync_directory_accepts_a_real_directory() {
+        // The helper opens and syncs a directory (POSIX) or is a
+        // no-op (elsewhere); either way a real directory succeeds,
+        // and a missing one errors only where syncing exists.
+        let dir = std::env::temp_dir().join(format!(
+            "iptv-dirsync-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(sync_directory(&dir).is_ok());
+        #[cfg(unix)]
+        assert!(sync_directory(&dir.join("missing")).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn apply_pending_writes_every_target_with_directory_sync() {
+        // The apply path (directory sync on) lands every file the
+        // journal replay promises, and a second apply is a no-op:
+        // the journal is consumed by the first.
+        let now = 1_795_000_000.0;
+        let dir = std::env::temp_dir().join(format!(
+            "iptv-restore-dirsync-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let targets = RestoreTargets::new(
+            dir.join("iptvclient.conf"),
+            dir.join("scheduled_recordings.json"),
+        );
+        stage_restore(&sample_bundle(now), &targets, now).unwrap();
+        assert_eq!(apply_pending(&targets, now), Ok(true));
+        assert!(targets.config.exists());
+        assert!(targets.jobs.exists());
+        assert!(targets.reminders.exists());
         assert!(targets.search_seen.exists());
         assert_eq!(apply_pending(&targets, now), Ok(false));
         let _ = std::fs::remove_dir_all(dir);
