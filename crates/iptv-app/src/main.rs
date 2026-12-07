@@ -42,6 +42,7 @@ fn sync_wx_language(i18n: &I18n) {
 
 use iptv_core::guide::Guide;
 use iptv_core::i18n::I18n;
+use iptv_core::mpv_ipc::{MpvIpcSession, SubtitleObservation};
 use iptv_core::{
     account_info::Account,
     bookmarks::Bookmarks,
@@ -1010,6 +1011,12 @@ struct PlayerState {
     supply_audio_name: Option<String>,
     supply_audio_index: Option<i64>,
     subtitle_cues: Vec<Cue>,
+    /// The external MPV IPC subtitle session (port of
+    /// Python's MpvSubtitleAdapter): the consumer session and
+    /// its observation channel, present only while an external
+    /// MPV launch is the current external playback.
+    mpv_ipc: Option<MpvIpcSession>,
+    mpv_ipc_rx: Option<std::sync::mpsc::Receiver<SubtitleObservation>>,
     /// Bumped when playback starts or stops; a pending
     /// Stalker play resolution captured the old value and
     /// is dropped on delivery (PR #44).
@@ -1165,6 +1172,8 @@ impl Default for PlayerState {
             supply_audio_name: None,
             supply_audio_index: None,
             subtitle_cues: Vec::new(),
+            mpv_ipc: None,
+            mpv_ipc_rx: None,
             play_generation: 0,
             local_playback_rate: 1.0,
             excerpt_cancel: None,
@@ -2299,6 +2308,7 @@ fn show_space_monitor_dialog(wiring: &Wiring, frame: Frame, status: Status) {
     dialog.show_modal_tracked();
 }
 
+#[allow(clippy::too_many_lines)] // the central poll hub: one tick drains every worker
 fn bind_completion(frame: Frame, wiring: &Wiring, controls: Controls) {
     let list = controls.list;
     let status = controls.status;
@@ -2377,6 +2387,7 @@ fn bind_completion(frame: Frame, wiring: &Wiring, controls: Controls) {
         poll_vod(&completed, status);
         poll_reminder_play(&completed, status);
         poll_cast(&completed, status);
+        poll_mpv_ipc(&completed, status);
         poll_downloads(&completed, status);
         poll_account_info(&completed, &frame, status);
         poll_direct_probes(&completed, status);
@@ -12531,6 +12542,58 @@ fn record_history_once(player: &Rc<RefCell<PlayerState>>, persist: &Persist) {
     }
 }
 
+/// End the external MPV subtitle session, if any: the MPV
+/// process is untouched (Python's adapter close never stops
+/// playback); only the subtitle feed stops, and observations
+/// still queued from the old session are dropped with its
+/// channel.
+fn stop_mpv_ipc(player: &Rc<RefCell<PlayerState>>) {
+    let mut state = player.borrow_mut();
+    state.mpv_ipc = None;
+    state.mpv_ipc_rx = None;
+}
+
+/// Speak MPV IPC subtitle observations through the same cue
+/// speech path the built-in player's cues use (Python's
+/// subtitle manager feed from the MPV adapter), under the
+/// same Speak Subtitles switch.
+fn poll_mpv_ipc(wiring: &Wiring, status: Status) {
+    let observations: Vec<SubtitleObservation> = {
+        let state = wiring.player.borrow();
+        let Some(receiver) = &state.mpv_ipc_rx else {
+            return;
+        };
+        let mut drained = Vec::new();
+        while let Ok(observation) = receiver.try_recv() {
+            drained.push(observation);
+        }
+        drained
+    };
+    // A finished consumer (MPV exited, or the endpoint never
+    // appeared) retires the session; playback is unaffected.
+    let finished = wiring
+        .player
+        .borrow()
+        .mpv_ipc
+        .as_ref()
+        .is_some_and(MpvIpcSession::is_finished);
+    if finished {
+        stop_mpv_ipc(&wiring.player);
+    }
+    if observations.is_empty()
+        || !wiring
+            .persist
+            .config
+            .borrow()
+            .bool_or("speak_subtitles", false)
+    {
+        return;
+    }
+    for observation in observations {
+        speak_cue_text(&wiring.player, &wiring.persist, status, &observation.text);
+    }
+}
+
 /// Launch an external player; true when the process spawned
 /// (a debounced duplicate or a spawn failure is false).
 fn launch_external(
@@ -12540,10 +12603,10 @@ fn launch_external(
     request: &PlaybackRequest,
     status: Status,
 ) -> bool {
-    let ipc = std::env::temp_dir()
-        .join("accessible-iptv-mpv.sock")
-        .to_string_lossy()
-        .into_owned();
+    // A fresh endpoint per launch (Python's per-session
+    // endpoint): a second MPV can never receive the first
+    // session's subtitles through a shared socket path.
+    let ipc = iptv_core::mpv_ipc::session_endpoint();
     let accepted = player
         .borrow_mut()
         .gate
@@ -12554,6 +12617,19 @@ fn launch_external(
     let argv = external_argv(name, exe, &request.url, &ipc);
     match iptv_core::hidden_command(&argv[0]).args(&argv[1..]).spawn() {
         Ok(_) => {
+            // This launch owns external playback now: retire
+            // any previous MPV subtitle session, then attach
+            // the IPC consumer for an MPV launch. A failed IPC
+            // connect degrades quietly inside the session;
+            // playback is never blocked on it.
+            stop_mpv_ipc(player);
+            if name == "MPV" {
+                let (sender, receiver) = std::sync::mpsc::channel();
+                let session = MpvIpcSession::start(ipc, generation, sender);
+                let mut state = player.borrow_mut();
+                state.mpv_ipc = Some(session);
+                state.mpv_ipc_rx = Some(receiver);
+            }
             status.set_label(&trf(
                 "Playing {title} in {name}.",
                 &[("title", &request.title), ("name", name)],
