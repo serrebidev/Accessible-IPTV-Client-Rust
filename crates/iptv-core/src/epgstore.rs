@@ -1935,6 +1935,47 @@ mod tests {
     }
 
     #[test]
+    fn reimport_with_a_newer_window_keeps_older_programmes() {
+        // Dispatcharr's EPG retention fix: a refreshed guide
+        // whose upstream window starts later must not erase the
+        // archive history an earlier import stored — catch-up
+        // browsing reaches back beyond the latest window. Only
+        // programmes the new window actually overlaps are
+        // replaced.
+        let mut store = EpgStore::open(std::path::Path::new(":memory:")).unwrap();
+        let now = 1_780_000_000_i64;
+        let day = 86_400_i64;
+        let first = guide_with(
+            "c1",
+            "One",
+            vec![
+                prog(
+                    "c1",
+                    now - 3 * day,
+                    now - 3 * day + 3_600,
+                    "Old Archive Show",
+                    "",
+                ),
+                prog("c1", now - 3_600, now, "Recent Show", ""),
+            ],
+        );
+        store.import_source("src", &first, now).unwrap();
+        // The refresh's window covers only the last day.
+        let second = guide_with(
+            "c1",
+            "One",
+            vec![prog("c1", now - 1_800, now + 1_800, "Fresh Show", "")],
+        );
+        store.import_source("src", &second, now).unwrap();
+        let rows = store
+            .programmes_between("c1", now - 4 * day, now + day)
+            .unwrap();
+        let titles: Vec<&str> = rows.iter().map(|p| p.title.as_str()).collect();
+        assert!(titles.contains(&"Old Archive Show"), "{titles:?}");
+        assert!(titles.contains(&"Fresh Show"), "{titles:?}");
+    }
+
+    #[test]
     fn usable_data_and_channels_with_show() {
         // Audits E02/E03/E08: freshness checks and the bounded
         // channel-name programme search over the stored guide.
