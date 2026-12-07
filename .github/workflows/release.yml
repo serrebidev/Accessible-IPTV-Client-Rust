@@ -273,8 +273,9 @@ jobs:
           if (-not (Test-Path "$stage/ffmpeg.exe")) { throw "ffmpeg.exe missing from the package" }
           $saved = $env:Path
           $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-          & "$stage/ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          $versionOutput = & "$stage/ffmpeg.exe" -hide_banner -version
           if ($LASTEXITCODE -ne 0) { throw "bundled ffmpeg.exe did not run" }
+          $versionOutput | Select-Object -First 1
           $env:Path = $saved
 
       - name: Verify bundled FFmpeg (Linux)
