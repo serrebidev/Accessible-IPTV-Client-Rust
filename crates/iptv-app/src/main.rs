@@ -714,6 +714,13 @@ struct Wiring {
     /// the main poll. The catalogue scan runs on a worker
     /// (Python's `_play_reminder_channel`), never on the GUI
     /// thread.
+    /// An update check postponed because recordings or
+    /// downloads were active when it was requested; the
+    /// housekeeping tick runs it once the work drains.
+    update_check_pending: Rc<std::cell::Cell<bool>>,
+    /// The postponed check was manual (its dialogs report
+    /// "up to date" and errors when it finally runs).
+    update_check_manual: Rc<std::cell::Cell<bool>>,
     reminder_play_outcome:
         Arc<Mutex<Option<(iptv_core::reminders::ReminderPlayStamp, Option<Channel>)>>>,
     /// The newest reminder-play request number; dispatching a
@@ -1594,6 +1601,8 @@ fn bind_browser(
         search_pending: Rc::new(std::cell::Cell::new(false)),
         backup_export_outcome: Arc::new(Mutex::new(None)),
         backup_export_pending: Rc::new(std::cell::Cell::new(false)),
+        update_check_pending: Rc::new(std::cell::Cell::new(false)),
+        update_check_manual: Rc::new(std::cell::Cell::new(false)),
         reminder_play_outcome: Arc::new(Mutex::new(None)),
         reminder_play_seq: Rc::new(std::cell::Cell::new(0)),
         // Python's first scan lands 30 s after startup
@@ -1835,6 +1844,7 @@ fn bind_housekeeping(frame: Frame, wiring: &Wiring) {
         // for 1.5 s starts on this tick.
         poll_media_probe_schedule(&tick_wiring);
         poll_backup_export(&tick_wiring, frame);
+        poll_pending_update(&tick_wiring, frame);
         // C3: keep the recording power snapshot fresh; the
         // manager thread polls it every 5 s on its own, so a
         // 1 s sync makes schedule changes, toggles and
@@ -7625,6 +7635,8 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         search_pending: Rc::clone(&wiring.search_pending),
         backup_export_outcome: Arc::clone(&wiring.backup_export_outcome),
         backup_export_pending: Rc::clone(&wiring.backup_export_pending),
+        update_check_pending: Rc::clone(&wiring.update_check_pending),
+        update_check_manual: Rc::clone(&wiring.update_check_manual),
         reminder_play_outcome: Arc::clone(&wiring.reminder_play_outcome),
         reminder_play_seq: Rc::clone(&wiring.reminder_play_seq),
         search_last_scan: Rc::clone(&wiring.search_last_scan),
@@ -9486,7 +9498,7 @@ fn bind_menu_actions(frame: Frame, wiring: &Wiring, controls: Controls) {
                 let topic = *wiring.help_focus_topic.borrow();
                 open_guide_window_at(&wiring, status, topic);
             }
-            5003 => check_updates(&frame, ship_shape::ui::CheckTrigger::Manual),
+            5003 => check_updates(&wiring, &frame, ship_shape::ui::CheckTrigger::Manual),
             5004 => {
                 frame.show(true);
                 frame.raise();
@@ -11018,17 +11030,103 @@ fn updater_config() -> std::sync::Arc<ship_shape::UpdaterConfig> {
     )
 }
 
+/// Whether an update may proceed to install now, or must wait
+/// for active work (the update-handoff guard): recordings,
+/// unfinished downloads, and catch-up downloads being prepared
+/// — which can start a recording at any moment — all defer.
+/// The decision is taken when a check is requested and again
+/// when the installer is ready, so work that started while the
+/// update downloaded still defers the close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateHandoff {
+    Proceed,
+    Defer,
+}
+
+fn update_handoff_decision(
+    active_recordings: usize,
+    downloads_active: bool,
+    catchup_preparing: bool,
+) -> UpdateHandoff {
+    if active_recordings > 0 || downloads_active || catchup_preparing {
+        UpdateHandoff::Defer
+    } else {
+        UpdateHandoff::Proceed
+    }
+}
+
+fn update_handoff_now(wiring: &Wiring) -> UpdateHandoff {
+    update_handoff_decision(
+        wiring.recordings.borrow().active_count(),
+        wiring.downloads.borrow().iter().any(|row| !row.done),
+        catchup_preparation_pending(wiring),
+    )
+}
+
+/// Set by ship-shape's exit handler when an installer is ready
+/// and waiting on this process to quit. The handler runs on
+/// the UI thread but must be `Send`, so it only raises this
+/// flag; the housekeeping tick performs the app-owned close.
+static UPDATE_INSTALL_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Run a signed update check. ship-shape does the work on its
 /// own thread and drives its dialogs from the frame: Manual
 /// also reports "up to date" and errors; Automatic stays quiet
-/// unless an update is actually available.
-fn check_updates(frame: &Frame, trigger: ship_shape::ui::CheckTrigger) {
-    ship_shape::ui::run_update_check(
+/// unless an update is actually available. While recordings or
+/// downloads are active the check is postponed instead —
+/// installing would have to close the app over live work —
+/// and the housekeeping tick runs it once the work drains.
+/// When the installer is ready, the app closes through its
+/// own exit path (recordings finalize and drain first), not
+/// ship-shape's forced frame close.
+fn check_updates(wiring: &Wiring, frame: &Frame, trigger: ship_shape::ui::CheckTrigger) {
+    if update_handoff_now(wiring) == UpdateHandoff::Defer {
+        wiring.update_check_pending.set(true);
+        wiring
+            .update_check_manual
+            .set(matches!(trigger, ship_shape::ui::CheckTrigger::Manual));
+        frame.set_status_text(
+            &tr("Update check postponed while recordings or downloads are in progress."),
+            0,
+        );
+        return;
+    }
+    ship_shape::ui::run_update_check_with_exit_handler(
         updater_config(),
         frame,
         ship_shape::UpdateChannel::Stable,
         trigger,
+        || {
+            UPDATE_INSTALL_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+        },
     );
+}
+
+/// The update handoff on the housekeeping tick: run a
+/// postponed check once its blocking work has drained, and
+/// when an installer is ready and no work has started since
+/// the download, close through the app's own exit path so
+/// recordings finalize (the close handler's deferred drain)
+/// instead of ship-shape's forced close bypassing it.
+fn poll_pending_update(wiring: &Wiring, frame: Frame) {
+    if wiring.update_check_pending.get() && update_handoff_now(wiring) == UpdateHandoff::Proceed {
+        wiring.update_check_pending.set(false);
+        let trigger = if wiring.update_check_manual.get() {
+            ship_shape::ui::CheckTrigger::Manual
+        } else {
+            ship_shape::ui::CheckTrigger::Automatic
+        };
+        check_updates(wiring, &frame, trigger);
+    }
+    if UPDATE_INSTALL_READY.load(std::sync::atomic::Ordering::SeqCst)
+        && update_handoff_now(wiring) == UpdateHandoff::Proceed
+    {
+        UPDATE_INSTALL_READY.store(false, std::sync::atomic::Ordering::SeqCst);
+        wiring.exit_forced.set(true);
+        wiring.exit_requested.set(true);
+        frame.close(false);
+    }
 }
 
 /// One automatic update-check attempt: fire the signed check
@@ -11040,7 +11138,7 @@ fn check_updates(frame: &Frame, trigger: ship_shape::ui::CheckTrigger) {
 /// recorded as it is launched — the key records when the last
 /// automatic check was attempted either way.
 fn run_auto_update_check(wiring: &Wiring, frame: &Frame) {
-    check_updates(frame, ship_shape::ui::CheckTrigger::Automatic);
+    check_updates(wiring, frame, ship_shape::ui::CheckTrigger::Automatic);
     wiring.persist.set_and_save(
         "update_last_auto_check_epoch",
         serde_json::json!(now_epoch()),
@@ -31786,6 +31884,37 @@ fn suffix_result_matches(
 
 #[cfg(test)]
 mod tests {
+    use super::{update_handoff_decision, UpdateHandoff};
+
+    #[test]
+    fn update_handoff_defers_while_work_is_active() {
+        // Nothing running: the install may proceed.
+        assert_eq!(
+            update_handoff_decision(0, false, false),
+            UpdateHandoff::Proceed
+        );
+        // Each kind of work defers on its own.
+        assert_eq!(
+            update_handoff_decision(1, false, false),
+            UpdateHandoff::Defer
+        );
+        assert_eq!(
+            update_handoff_decision(0, true, false),
+            UpdateHandoff::Defer
+        );
+        assert_eq!(
+            update_handoff_decision(0, false, true),
+            UpdateHandoff::Defer
+        );
+        // Work that started while the update downloaded: the
+        // decision is re-taken at install time with the counts
+        // as they are then, so it still defers.
+        assert_eq!(
+            update_handoff_decision(2, true, false),
+            UpdateHandoff::Defer
+        );
+    }
+
     #[test]
     fn issue_link_carries_title_body_and_version() {
         let url = super::issue_url("Photo & video", "Line 1\nПривет");
