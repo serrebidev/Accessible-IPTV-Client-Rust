@@ -136,7 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_title("Accessible IPTV Client")
             .with_size(Size::new(800, 600))
             .build();
-        frame.set_accessibility_label("Accessible IPTV Client");
+        frame.set_accessibility_label(&tr("Accessible IPTV Client"));
 
         let panel = Panel::builder(&frame).build();
         let (scope_label, scope_choice) = scope_controls(panel);
@@ -147,7 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let search = TextCtrl::builder(&panel)
             .with_style(TextCtrlStyle::ProcessEnter)
             .build();
-        search.set_accessibility_label("Search channels");
+        search.set_accessibility_label(&tr("Search channels"));
         // Keep the label immediately before the list for native MSW accessible naming.
         let label = StaticText::builder(&panel).with_label("Channels").build();
         let list = ListCtrl::builder(&panel)
@@ -158,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     | ListCtrlStyle::Virtual,
             )
             .build();
-        list.set_accessibility_label("Channels");
+        list.set_accessibility_label(&tr("Channels"));
         list.set_accessibility_description("No playlist loaded. Channel list is empty.");
         list.insert_column(0, "Channels", ListColumnFormat::Left, 640);
         // ListCtrl does not implement WindowEvents in wxDragon 0.9.24.
@@ -195,7 +195,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
             .with_value("No playlist loaded. Channel list is empty.")
             .build();
-        details.set_accessibility_label("Playlist status");
+        details.set_accessibility_label(&tr("Playlist status"));
         // Python's main window has no visible status field: the
         // status text rides the frame status bar and the live
         // region. Both carriers exist but stay hidden, exactly
@@ -291,11 +291,11 @@ fn info_panels(panel: Panel) -> (TextCtrl, TextCtrl) {
     let episode_description = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    episode_description.set_accessibility_label("Episode description");
+    episode_description.set_accessibility_label(&tr("Episode description"));
     let stream_url = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    stream_url.set_accessibility_label("Stream URL");
+    stream_url.set_accessibility_label(&tr("Stream URL"));
     (episode_description, stream_url)
 }
 
@@ -306,7 +306,7 @@ fn scope_controls(panel: Panel) -> (StaticText, Choice) {
         .with_label("Playlist &view")
         .build();
     let choice = Choice::builder(&panel).build();
-    choice.set_accessibility_label("Playlist view");
+    choice.set_accessibility_label(&tr("Playlist view"));
     choice.append("All playlists");
     choice.set_selection(0);
     (label, choice)
@@ -2200,9 +2200,9 @@ fn show_space_monitor_dialog(wiring: &Wiring, frame: Frame, status: Status) {
     critical.set_accessibility_label(&tr("Stop below (MiB):"));
     critical.set_value(i32::try_from(prefs.stop_mib).unwrap_or(0));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     bind_f1_help(&dialog, wiring, "recordings", status);
     bind_f1_help(&enabled, wiring, "recordings", status);
     bind_f1_help(&warning, wiring, "recordings", status);
@@ -3868,7 +3868,7 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
         .with_title("Programme Reminder")
         .with_size(Size::new(480, 260))
         .build();
-    frame.set_accessibility_label("Programme Reminder");
+    frame.set_accessibility_label(&tr("Programme Reminder"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let title = if reminder.title.is_empty() {
@@ -3883,7 +3883,7 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
     let text = StaticText::builder(&panel)
         .with_label(&format!("{title}\n{}\nStarts: {starts}", reminder.channel))
         .build();
-    text.set_accessibility_label("Reminder details");
+    text.set_accessibility_label(&tr("Reminder details"));
     let open_button = Button::builder(&panel).with_label("&Open Channel").build();
     // Python's ReminderAlert offers the two postponements
     // conditionally: Remind Again only while five more minutes
@@ -3894,14 +3894,14 @@ fn open_reminder_window(wiring: &Wiring, status: Status, reminder: &Reminder) {
         let button = Button::builder(&panel)
             .with_label("Remind &Again in 5 Minutes")
             .build();
-        button.set_accessibility_label("Remind Again in 5 Minutes");
+        button.set_accessibility_label(&tr("Remind Again in 5 Minutes"));
         button
     });
     let start_button = (now < reminder.start).then(|| {
         let button = Button::builder(&panel)
             .with_label("Remind at &Programme Start")
             .build();
-        button.set_accessibility_label("Remind at Programme Start");
+        button.set_accessibility_label(&tr("Remind at Programme Start"));
         button
     });
     let close_button = Button::builder(&panel).with_label("&Close").build();
@@ -4399,17 +4399,17 @@ fn show_notification_history(frame: Frame) {
         .build();
     details.set_accessibility_label(&tr("Details"));
     let refresh_button = Button::builder(&panel).with_label(&tr("Refresh")).build();
-    refresh_button.set_accessibility_label("Refresh");
+    refresh_button.set_accessibility_label(&tr("Refresh"));
     let copy_button = Button::builder(&panel)
         .with_label(&tr("Copy Details"))
         .build();
-    copy_button.set_accessibility_label("Copy Details");
+    copy_button.set_accessibility_label(&tr("Copy Details"));
     let clear_button = Button::builder(&panel)
         .with_label(&tr("Clear History"))
         .build();
-    clear_button.set_accessibility_label("Clear History");
+    clear_button.set_accessibility_label(&tr("Clear History"));
     let close_button = Button::builder(&panel).with_label(&tr("Close")).build();
-    close_button.set_accessibility_label("Close");
+    close_button.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading, 0, SizerFlag::All, 8);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 8);
@@ -6663,7 +6663,7 @@ fn build_vod_window() -> (
         .with_title("Video on Demand")
         .with_size(Size::new(720, 520))
         .build();
-    frame.set_accessibility_label("Video on Demand");
+    frame.set_accessibility_label(&tr("Video on Demand"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     // Spec 0006: the search applies only on Enter; editing the
@@ -6673,11 +6673,11 @@ fn build_vod_window() -> (
     let search = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ProcessEnter)
         .build();
-    search.set_accessibility_label("Search VOD");
+    search.set_accessibility_label(&tr("Search VOD"));
     let groups = ListBox::builder(&panel).build();
-    groups.set_accessibility_label("VOD groups");
+    groups.set_accessibility_label(&tr("VOD groups"));
     let items = ListBox::builder(&panel).build();
-    items.set_accessibility_label("VOD items");
+    items.set_accessibility_label(&tr("VOD items"));
     // Spec 0006: the read-only item-details control; the stream
     // URL appears here and nowhere else.
     let details_label = StaticText::builder(&panel)
@@ -6688,17 +6688,17 @@ fn build_vod_window() -> (
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No item selected.")
         .build();
-    item_details_box.set_accessibility_label("Item details");
+    item_details_box.set_accessibility_label(&tr("Item details"));
     let play = Button::builder(&panel).with_label("&Play / Open").build();
-    play.set_accessibility_label("Play or open selected item");
+    play.set_accessibility_label(&tr("Play or open selected item"));
     let back = Button::builder(&panel).with_label("&Back").build();
-    back.set_accessibility_label("Back");
+    back.set_accessibility_label(&tr("Back"));
     let status_label = StaticText::builder(&panel).with_label("VOD status").build();
     let details = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No catalogue loaded yet.")
         .build();
-    details.set_accessibility_label("VOD status");
+    details.set_accessibility_label(&tr("VOD status"));
     let status = Status {
         label: status_label,
         details,
@@ -7365,17 +7365,17 @@ fn ensure_cast_ui(
         .with_title("Cast")
         .with_size(Size::new(560, 420))
         .build();
-    frame.set_accessibility_label("Cast");
+    frame.set_accessibility_label(&tr("Cast"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let devices = ListBox::builder(&panel).build();
-    devices.set_accessibility_label("Cast devices");
+    devices.set_accessibility_label(&tr("Cast devices"));
     let play = Button::builder(&panel).with_label("&Play").build();
-    play.set_accessibility_label("Play on device");
+    play.set_accessibility_label(&tr("Play on device"));
     let stop = Button::builder(&panel).with_label("&Stop").build();
-    stop.set_accessibility_label("Stop casting");
+    stop.set_accessibility_label(&tr("Stop casting"));
     let refresh = Button::builder(&panel).with_label("&Refresh").build();
-    refresh.set_accessibility_label("Refresh devices");
+    refresh.set_accessibility_label(&tr("Refresh devices"));
     let status_label = StaticText::builder(&panel)
         .with_label("Cast status")
         .build();
@@ -7383,7 +7383,7 @@ fn ensure_cast_ui(
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No devices yet. Refresh to search your network.")
         .build();
-    details.set_accessibility_label("Cast status");
+    details.set_accessibility_label(&tr("Cast status"));
     let status = Status {
         label: status_label,
         details,
@@ -8621,9 +8621,9 @@ fn slider_dialog(
     slider.set_accessibility_label(&tr(caption));
     let chosen = Rc::new(std::cell::Cell::new(None::<i32>));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     sizer.add(&slider, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -8943,9 +8943,9 @@ fn show_recording_problem_times(wiring: &Wiring, frame: Frame) {
         ))
         .build();
     let copy = Button::builder(&panel).with_label("Copy &Details").build();
-    copy.set_accessibility_label("Copy Details");
+    copy.set_accessibility_label(&tr("Copy Details"));
     let close = Button::builder(&panel).with_label("&Close").build();
-    close.set_accessibility_label("Close");
+    close.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading_text, 0, SizerFlag::All, 12);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 12);
@@ -10017,9 +10017,9 @@ fn open_about(frame: Frame) {
         .build();
     let _ = support;
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let close = Button::builder(&panel).with_label("&Close").build();
-    close.set_accessibility_label("Close");
+    close.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading, 0, SizerFlag::All, 12);
     sizer.add(&description, 0, SizerFlag::All, 12);
@@ -10423,9 +10423,9 @@ fn custom_player_dialog(frame: Frame, initial_path: &str) -> Option<String> {
     let browse = Button::builder(&panel).with_label(&tr("Browse...")).build();
     browse.set_accessibility_label(&tr("Browse..."));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     sizer.add(&text, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -10953,21 +10953,21 @@ fn ensure_guide_ui(slot: &Rc<RefCell<Option<GuideUi>>>) -> GuideUi {
         .with_title("User Guide")
         .with_size(Size::new(760, 560))
         .build();
-    frame.set_accessibility_label("User Guide");
+    frame.set_accessibility_label(&tr("User Guide"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let toc = ListBox::builder(&panel).build();
-    toc.set_accessibility_label("Table of contents");
+    toc.set_accessibility_label(&tr("Table of contents"));
     let body = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    body.set_accessibility_label("Guide text");
+    body.set_accessibility_label(&tr("Guide text"));
     let find_label = StaticText::builder(&panel).with_label("Find").build();
     let _ = find_label;
     let find_box = TextCtrl::builder(&panel).build();
-    find_box.set_accessibility_label("Find in guide");
+    find_box.set_accessibility_label(&tr("Find in guide"));
     let find_button = Button::builder(&panel).with_label("Fin&d").build();
-    find_button.set_accessibility_label("Find");
+    find_button.set_accessibility_label(&tr("Find"));
     let status_label = StaticText::builder(&panel)
         .with_label("Guide status")
         .build();
@@ -10975,7 +10975,7 @@ fn ensure_guide_ui(slot: &Rc<RefCell<Option<GuideUi>>>) -> GuideUi {
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("The guide has not been opened yet.")
         .build();
-    details.set_accessibility_label("Guide status");
+    details.set_accessibility_label(&tr("Guide status"));
     let status = Status {
         label: status_label,
         details,
@@ -11584,10 +11584,10 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
         .with_title(&format!("EPG — {}", channel.name))
         .with_size(Size::new(640, 480))
         .build();
-    frame.set_accessibility_label("Channel EPG");
+    frame.set_accessibility_label(&tr("Channel EPG"));
     let panel = Panel::builder(&frame).build();
     let list = ListBox::builder(&panel).build();
-    list.set_accessibility_label("Programmes");
+    list.set_accessibility_label(&tr("Programmes"));
     let labels: Vec<String> = programmes
         .iter()
         .map(|p| format!("{} {}", epg_time_range(p, now), p.title))
@@ -11605,7 +11605,7 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
     let details = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .build();
-    details.set_accessibility_label("EPG status");
+    details.set_accessibility_label(&tr("EPG status"));
     let status = Status {
         label: status_label,
         details,
@@ -11623,7 +11623,7 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
                 .unwrap_or_default(),
         )
         .build();
-    description.set_accessibility_label("Episode description");
+    description.set_accessibility_label(&tr("Episode description"));
     let programmes = Rc::new(RefCell::new(programmes));
     bind_epg_description(list, description, Rc::clone(&programmes));
     let channel_r = channel.clone();
@@ -11944,20 +11944,20 @@ fn choose_resume(player: &Rc<RefCell<PlayerState>>, position_ms: i64) -> ResumeC
         total_secs % 60
     );
     let dialog = Dialog::builder(&parent, "Resume").build();
-    dialog.set_accessibility_label("Resume");
+    dialog.set_accessibility_label(&tr("Resume"));
     bind_escape_cancel(dialog);
     let panel = Panel::builder(&dialog).build();
     let label = StaticText::builder(&panel).with_label(&message).build();
     label.set_accessibility_label(&message);
     let chosen = Rc::new(std::cell::Cell::new(ResumeChoice::Cancel));
     let resume = Button::builder(&panel).with_label("&Resume").build();
-    resume.set_accessibility_label("Resume");
+    resume.set_accessibility_label(&tr("Resume"));
     let beginning = Button::builder(&panel)
         .with_label("Play from &Beginning")
         .build();
-    beginning.set_accessibility_label("Play from Beginning");
+    beginning.set_accessibility_label(&tr("Play from Beginning"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     let buttons = BoxSizer::builder(Orientation::Horizontal).build();
@@ -12997,23 +12997,23 @@ fn ensure_player_window(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
         .with_title("Player")
         .with_size(Size::new(560, 460))
         .build();
-    frame.set_accessibility_label("Player");
+    frame.set_accessibility_label(&tr("Player"));
     let panel = Panel::builder(&frame).build();
     // The video surface gets its own panel so fullscreen can
     // hide the controls panel while the video remains (P19).
     let video_panel = Panel::builder(&panel).build();
     let controls_panel = Panel::builder(&panel).build();
     let media = MediaCtrl::builder(&video_panel).build();
-    media.set_accessibility_label("Video");
+    media.set_accessibility_label(&tr("Video"));
     let seek = Slider::builder(&controls_panel).build();
     seek.set_range(0, 1000);
-    seek.set_accessibility_label("Seek");
+    seek.set_accessibility_label(&tr("Seek"));
     let time_label = StaticText::builder(&controls_panel)
         .with_label("Live")
         .build();
-    time_label.set_accessibility_label("Playback position");
+    time_label.set_accessibility_label(&tr("Playback position"));
     let subtitle_label = StaticText::builder(&controls_panel).with_label("").build();
-    subtitle_label.set_accessibility_label("Current subtitle");
+    subtitle_label.set_accessibility_label(&tr("Current subtitle"));
     let volume_caption = StaticText::builder(&controls_panel)
         .with_label("&Volume")
         .build();
@@ -13021,7 +13021,7 @@ fn ensure_player_window(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
     let volume = Slider::builder(&controls_panel).build();
     volume.set_range(0, 200);
     volume.set_value(100);
-    volume.set_accessibility_label("Volume");
+    volume.set_accessibility_label(&tr("Volume"));
     let tracks_caption = StaticText::builder(&controls_panel)
         .with_label("Choose &Audio Track")
         .build();
@@ -13029,29 +13029,29 @@ fn ensure_player_window(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
     let tracks = Choice::builder(&controls_panel).build();
     tracks.append("Default");
     tracks.set_selection(0);
-    tracks.set_accessibility_label("Choose Audio Track");
+    tracks.set_accessibility_label(&tr("Choose Audio Track"));
     let pause = Button::builder(&controls_panel)
         .with_label("&Pause or resume")
         .build();
-    pause.set_accessibility_label("Pause or resume");
+    pause.set_accessibility_label(&tr("Pause or resume"));
     let stop = Button::builder(&controls_panel).with_label("&Stop").build();
-    stop.set_accessibility_label("Stop");
+    stop.set_accessibility_label(&tr("Stop"));
     let record = Button::builder(&controls_panel)
         .with_label("&Record")
         .build();
-    record.set_accessibility_label("Record");
+    record.set_accessibility_label(&tr("Record"));
     let cast = Button::builder(&controls_panel).with_label("&Cast").build();
-    cast.set_accessibility_label("Cast");
+    cast.set_accessibility_label(&tr("Cast"));
     let fullscreen = Button::builder(&controls_panel)
         .with_label("&Full Screen")
         .build();
     // Python constructs the button named "Toggle Full
     // Screen"; the name follows the label after a toggle.
-    fullscreen.set_accessibility_label("Toggle Full Screen");
+    fullscreen.set_accessibility_label(&tr("Toggle Full Screen"));
     let subs = Button::builder(&controls_panel)
         .with_label("Load &subtitles…")
         .build();
-    subs.set_accessibility_label("Load subtitles");
+    subs.set_accessibility_label(&tr("Load subtitles"));
     let video_sizer = BoxSizer::builder(Orientation::Vertical).build();
     video_sizer.add(&media, 1, SizerFlag::Expand | SizerFlag::All, 4);
     video_panel.set_sizer(video_sizer, true);
@@ -16070,13 +16070,13 @@ fn show_named_bookmarks(
     let go_button = Button::builder(&panel)
         .with_label(&tr("Go to Bookmark"))
         .build();
-    go_button.set_accessibility_label("Go to Bookmark");
+    go_button.set_accessibility_label(&tr("Go to Bookmark"));
     let rename_button = Button::builder(&panel).with_label(&tr("Rename...")).build();
-    rename_button.set_accessibility_label("Rename...");
+    rename_button.set_accessibility_label(&tr("Rename..."));
     let delete_button = Button::builder(&panel).with_label(&tr("Delete")).build();
-    delete_button.set_accessibility_label("Delete");
+    delete_button.set_accessibility_label(&tr("Delete"));
     let close_button = Button::builder(&panel).with_label(&tr("Close")).build();
-    close_button.set_accessibility_label("Close");
+    close_button.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&heading, 0, SizerFlag::All, 8);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 8);
@@ -16968,10 +16968,11 @@ fn set_fullscreen(player: &Rc<RefCell<PlayerState>>, enable: bool) {
     if enable {
         win.fullscreen_button.set_label("E&xit Full Screen");
         win.fullscreen_button
-            .set_accessibility_label("Exit Full Screen");
+            .set_accessibility_label(&tr("Exit Full Screen"));
     } else {
         win.fullscreen_button.set_label("&Full Screen");
-        win.fullscreen_button.set_accessibility_label("Full Screen");
+        win.fullscreen_button
+            .set_accessibility_label(&tr("Full Screen"));
     }
     player.borrow_mut().fullscreen_layout_pending = true;
 }
@@ -17773,9 +17774,9 @@ fn prompt_subtitle_timing(
         .build();
     reset.set_accessibility_label(&tr("Reset Timing"));
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&label, 0, SizerFlag::All, 8);
     sizer.add(&spin, 0, SizerFlag::Expand | SizerFlag::All, 8);
@@ -20123,11 +20124,11 @@ fn open_playlist_manager(wiring: &Wiring, status: Status, scope_choice: Choice) 
         .with_title("Playlist Manager")
         .with_size(Size::new(680, 520))
         .build();
-    manager.set_accessibility_label("Playlist Manager");
+    manager.set_accessibility_label(&tr("Playlist Manager"));
     bind_escape_hide(manager);
     let panel = Panel::builder(&manager).build();
     let list = ListBox::builder(&panel).build();
-    list.set_accessibility_label("Playlists");
+    list.set_accessibility_label(&tr("Playlists"));
     let add_file = Button::builder(&panel).with_label("Add &File").build();
     let add_url = Button::builder(&panel).with_label("Add &URL").build();
     let add_xtream = Button::builder(&panel)
@@ -20147,7 +20148,7 @@ fn open_playlist_manager(wiring: &Wiring, status: Status, scope_choice: Choice) 
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("Add, edit, or remove playlists and accounts. OK saves and reloads.")
         .build();
-    mdetails.set_accessibility_label("Manager status");
+    mdetails.set_accessibility_label(&tr("Manager status"));
     let mstatus = Status {
         label: mstatus_label,
         details: mdetails,
@@ -20349,7 +20350,7 @@ fn open_account_form(
             .build();
         let _ = type_label;
         let type_choice = Choice::builder(&panel).build();
-        type_choice.set_accessibility_label("Playlist type");
+        type_choice.set_accessibility_label(&tr("Playlist type"));
         for option in ["m3u_plus", "m3u", "enigma2"] {
             type_choice.append(option);
         }
@@ -20376,7 +20377,7 @@ fn open_account_form(
             .build();
         let _ = output_label;
         let output_choice = Choice::builder(&panel).build();
-        output_choice.set_accessibility_label("Stream output");
+        output_choice.set_accessibility_label(&tr("Stream output"));
         for option in ["ts", "m3u8", "rtmp"] {
             output_choice.append(option);
         }
@@ -20625,11 +20626,11 @@ fn open_epg_manager(wiring: &Wiring, status: Status) {
         .with_title("EPG Manager")
         .with_size(Size::new(640, 480))
         .build();
-    manager.set_accessibility_label("EPG Manager");
+    manager.set_accessibility_label(&tr("EPG Manager"));
     bind_escape_hide(manager);
     let panel = Panel::builder(&manager).build();
     let list = ListBox::builder(&panel).build();
-    list.set_accessibility_label("EPG sources");
+    list.set_accessibility_label(&tr("EPG sources"));
     epg_manager_refresh(list, &urls.borrow(), &names.borrow());
     let add_url = Button::builder(&panel).with_label("Add &URL").build();
     let add_file = Button::builder(&panel).with_label("Add &File").build();
@@ -20640,7 +20641,7 @@ fn open_epg_manager(wiring: &Wiring, status: Status) {
     let playlist_epg = CheckBox::builder(&panel)
         .with_label("Also use the guide each playlist links to")
         .build();
-    playlist_epg.set_accessibility_label("Also use the guide each playlist links to");
+    playlist_epg.set_accessibility_label(&tr("Also use the guide each playlist links to"));
     playlist_epg.set_value(
         wiring
             .persist
@@ -20997,7 +20998,7 @@ fn list_dialog(title: &str, list_label: &str) -> (Frame, Panel, ListBox, Status)
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No items yet.")
         .build();
-    details.set_accessibility_label("Dialog status");
+    details.set_accessibility_label(&tr("Dialog status"));
     let status = Status {
         label: status_label,
         details,
@@ -21021,7 +21022,7 @@ fn whats_on_layout(
     let filter = TextCtrl::builder(&panel)
         .with_style(TextCtrlStyle::ProcessEnter)
         .build();
-    filter.set_accessibility_label("Filter programs");
+    filter.set_accessibility_label(&tr("Filter programs"));
     let count_label = StaticText::builder(&panel).with_label("0 programs").build();
     let play = Button::builder(&panel).with_label("&Play").build();
     let schedule = Button::builder(&panel)
@@ -21525,7 +21526,7 @@ fn guide_at_details(frame: Frame, list: ListBox, row: &GuideAtRow) {
                 .build();
             field.set_accessibility_label(&tr("Details"));
             let close = Button::builder(&panel).with_label("&Close").build();
-            close.set_accessibility_label("Close");
+            close.set_accessibility_label(&tr("Close"));
             let layout = BoxSizer::builder(Orientation::Vertical).build();
             layout.add(&field, 1, SizerFlag::Expand | SizerFlag::All, 8);
             layout.add(&close, 0, SizerFlag::All, 8);
@@ -23154,9 +23155,9 @@ fn choose_recording_position(
         ))
         .build();
     let copy = Button::builder(&panel).with_label("Copy &Details").build();
-    copy.set_accessibility_label("Copy Details");
+    copy.set_accessibility_label(&tr("Copy Details"));
     let close = Button::builder(&panel).with_label("&Close").build();
-    close.set_accessibility_label("Close");
+    close.set_accessibility_label(&tr("Close"));
     let play = Button::builder(&panel)
         .with_label(&tr("Play from This Time"))
         .build();
@@ -23417,7 +23418,7 @@ fn open_recording_library(wiring: &Wiring, main_status: Status) {
     let export_list = Button::builder(&panel)
         .with_label(&tr("Export List to CSV..."))
         .build();
-    export_list.set_accessibility_label("Export List to CSV...");
+    export_list.set_accessibility_label(&tr("Export List to CSV..."));
     let close = Button::builder(&panel).with_label(&tr("Close")).build();
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&search_label, 0, SizerFlag::All, 4);
@@ -26387,7 +26388,7 @@ fn open_reminders_dialog(wiring: &Wiring, main_status: Status) {
     let export = Button::builder(&panel)
         .with_label("Export to &Calendar...")
         .build();
-    export.set_accessibility_label("Export to Calendar...");
+    export.set_accessibility_label(&tr("Export to Calendar..."));
     let refresh = Button::builder(&panel).with_label("&Refresh").build();
     // PR #44: review guide-driven reminder time changes, and
     // the after-update notification opt-in.
@@ -26509,7 +26510,7 @@ fn open_conflict_dialog(wiring: &Wiring, job: &iptv_core::dvr::DvrJob, main_stat
         .with_title("Recording Conflict")
         .with_size(Size::new(560, 320))
         .build();
-    frame.set_accessibility_label("Recording Conflict");
+    frame.set_accessibility_label(&tr("Recording Conflict"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let text = StaticText::builder(&panel)
@@ -26518,19 +26519,19 @@ fn open_conflict_dialog(wiring: &Wiring, job: &iptv_core::dvr::DvrJob, main_stat
             job.wait_reason
         ))
         .build();
-    text.set_accessibility_label("Conflict details");
+    text.set_accessibility_label(&tr("Conflict details"));
     let keep = Button::builder(&panel)
         .with_label("&Keep Watching and Wait")
         .build();
-    keep.set_accessibility_label("Keep watching and wait");
+    keep.set_accessibility_label(&tr("Keep watching and wait"));
     let swap = Button::builder(&panel)
         .with_label("&Stop Playback and Record")
         .build();
-    swap.set_accessibility_label("Stop playback and record");
+    swap.set_accessibility_label(&tr("Stop playback and record"));
     let cancel = Button::builder(&panel)
         .with_label("Cancel &This Recording")
         .build();
-    cancel.set_accessibility_label("Cancel this recording");
+    cancel.set_accessibility_label(&tr("Cancel this recording"));
     let close = Button::builder(&panel).with_label("C&lose").build();
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&text, 0, SizerFlag::All, 8);
@@ -27188,9 +27189,9 @@ fn prompt_recording_times(
     }
     days.enable(!running && !series);
     let ok = Button::builder(&panel).with_label("&OK").build();
-    ok.set_accessibility_label("OK");
+    ok.set_accessibility_label(&tr("OK"));
     let cancel = Button::builder(&panel).with_label("&Cancel").build();
-    cancel.set_accessibility_label("Cancel");
+    cancel.set_accessibility_label(&tr("Cancel"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&channel_label, 0, SizerFlag::Expand | SizerFlag::All, 6);
     for (label, field) in [
@@ -28629,7 +28630,7 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
         .with_title("Scheduled Recordings")
         .with_size(Size::new(850, 430))
         .build();
-    frame.set_accessibility_label("Scheduled Recordings");
+    frame.set_accessibility_label(&tr("Scheduled Recordings"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let ui = ScheduledUi::default();
@@ -28657,7 +28658,7 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
     let list = ListCtrl::builder(&panel)
         .with_style(ListCtrlStyle::Report)
         .build();
-    list.set_accessibility_label("Scheduled recordings");
+    list.set_accessibility_label(&tr("Scheduled recordings"));
     list.insert_column(0, "Time", ListColumnFormat::Left, 210);
     list.insert_column(1, "Title", ListColumnFormat::Left, 230);
     list.insert_column(2, "Channel", ListColumnFormat::Left, 180);
@@ -28692,7 +28693,7 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
         .with_style(TextCtrlStyle::ReadOnly | TextCtrlStyle::MultiLine)
         .with_value("No items yet.")
         .build();
-    details.set_accessibility_label("Dialog status");
+    details.set_accessibility_label(&tr("Dialog status"));
     let dstatus = Status {
         label: status_label,
         details,
@@ -28737,15 +28738,15 @@ fn open_scheduled_dialog(wiring: &Wiring, main_status: Status) {
     let resolve_conflict = Button::builder(&panel)
         .with_label("&Resolve Conflict...")
         .build();
-    resolve_conflict.set_accessibility_label("Resolve recording conflict");
+    resolve_conflict.set_accessibility_label(&tr("Resolve recording conflict"));
     // PR #36: Edit Times... and Recording Conflicts... join
     // the dialog, in Python's order.
     let edit_times = Button::builder(&panel).with_label("Edit &Times...").build();
-    edit_times.set_accessibility_label("Edit Times...");
+    edit_times.set_accessibility_label(&tr("Edit Times..."));
     let view_conflicts = Button::builder(&panel)
         .with_label("Recording &Conflicts...")
         .build();
-    view_conflicts.set_accessibility_label("Recording Conflicts...");
+    view_conflicts.set_accessibility_label(&tr("Recording Conflicts..."));
     let repeat_weekdays = Button::builder(&panel)
         .with_label(&tr("Repeat on Weekdays..."))
         .build();
@@ -30187,12 +30188,12 @@ fn open_recording_limits(wiring: &Wiring, frame: Frame) {
     let dstatus = StaticText::builder(&panel)
         .with_label(&tr("Loading accounts..."))
         .build();
-    dstatus.set_accessibility_label("Status");
+    dstatus.set_accessibility_label(&tr("Status"));
     let save_button = Button::builder(&panel).with_label(&tr("Save")).build();
-    save_button.set_accessibility_label("Save");
+    save_button.set_accessibility_label(&tr("Save"));
     save_button.enable(false);
     let close_button = Button::builder(&panel).with_label(&tr("Close")).build();
-    close_button.set_accessibility_label("Close");
+    close_button.set_accessibility_label(&tr("Close"));
     let sizer = BoxSizer::builder(Orientation::Vertical).build();
     sizer.add(&list_label, 0, SizerFlag::All, 8);
     sizer.add(&list, 1, SizerFlag::Expand | SizerFlag::All, 8);
@@ -30929,7 +30930,7 @@ fn open_audio_prefs(wiring: &Wiring, status: Status) {
         .with_title("Preferred Audio Track")
         .with_size(Size::new(560, 360))
         .build();
-    frame.set_accessibility_label("Preferred Audio Track");
+    frame.set_accessibility_label(&tr("Preferred Audio Track"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     // N24: Python's dialog order — the explanation, the
@@ -30963,7 +30964,9 @@ fn open_audio_prefs(wiring: &Wiring, status: Status) {
                 .join(", "),
         )
         .build();
-    keywords.set_accessibility_label("Preferred track names or languages, most wanted first:");
+    keywords.set_accessibility_label(&tr(
+        "Preferred track names or languages, most wanted first:",
+    ));
     let hint = StaticText::builder(&panel)
         .with_label("Separate them with commas, for example: audio description, English. A track is used when its name contains one of these words. Leave this empty to keep whatever track the channel starts on.")
         .build();
@@ -31013,7 +31016,7 @@ fn open_whats_new(wiring: &Wiring, status: Status) {
         let toggle = Button::builder(&panel)
             .with_label(&tr("Show older releases"))
             .build();
-        toggle.set_accessibility_label("Show older releases");
+        toggle.set_accessibility_label(&tr("Show older releases"));
         let shown = Rc::new(std::cell::Cell::new(false));
         let details = dstatus.details;
         let handle = toggle;
@@ -31109,7 +31112,7 @@ fn open_shutdown_countdown(wiring: &Wiring, status: Status) {
         .with_title("Shut Down After Recordings")
         .with_size(Size::new(440, 240))
         .build();
-    frame.set_accessibility_label("Shut Down After Recordings");
+    frame.set_accessibility_label(&tr("Shut Down After Recordings"));
     bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let label = StaticText::builder(&panel)
