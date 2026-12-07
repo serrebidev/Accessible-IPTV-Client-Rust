@@ -548,6 +548,7 @@ pub enum CastKind {
     Roku,
     Chromecast,
     Kodi,
+    Sonos,
 }
 
 fn tag_text(body: &str, tag: &str) -> Option<String> {
@@ -737,6 +738,37 @@ pub fn upnp_didl(media_url: &str, title: &str, mime: &str, upnp_class: &str) -> 
 pub fn is_sonos(device: &CastDevice) -> bool {
     device.manufacturer.to_ascii_lowercase().contains("sonos")
         || device.name.to_ascii_lowercase().contains("sonos")
+}
+
+/// Whether a discovered `AirPlay` or `UPnP` entry is really a Sonos
+/// (port of `looks_like_sonos`): Sonos answers both, and neither
+/// answer is usable — the `AirPlay` one needs hardware
+/// authentication, and the `UPnP` one is a `ZonePlayer` that wants
+/// Sonos' own transport handling. Hiding those duplicates also
+/// stops one speaker appearing three times in the device list.
+#[must_use]
+pub fn looks_like_sonos(name: &str, extra: &str) -> bool {
+    let blob = format!("{name} {extra}").to_lowercase();
+    blob.contains("sonos") || blob.contains("rincon")
+}
+
+/// Whether sending this device a picture is worth doing (port of
+/// Python `Device.supports_video`): a renderer that published its
+/// accepted content types is believed outright; silence falls
+/// back to the kind, because plenty of renderers answer
+/// `GetProtocolInfo` badly or not at all.
+#[must_use]
+pub fn supports_video(device: &CastDevice) -> bool {
+    if !device.sink_mimes.is_empty() {
+        return device
+            .sink_mimes
+            .iter()
+            .any(|mime| mime.starts_with("video/"));
+    }
+    matches!(
+        device.kind,
+        CastKind::Upnp | CastKind::Chromecast | CastKind::Roku | CastKind::Kodi
+    )
 }
 
 /// Send a stream to a `UPnP` `AVTransport` renderer.
@@ -1185,6 +1217,320 @@ pub fn sonos_didl(title: &str, url: &str, mime: &str) -> String {
         xml_escape(mime),
         xml_escape(url)
     )
+}
+
+// ---------------------------------------------------------------------------
+// Native Sonos (caster_devices.py's Sonos section)
+// ---------------------------------------------------------------------------
+//
+// Sonos speaks UPnP AVTransport, but is not reachable through
+// ordinary DLNA discovery: it answers SSDP as a ZonePlayer, not a
+// MediaRenderer. It also advertises AirPlay 2, which needs MFi
+// hardware authentication no client here can do. Both are why
+// Sonos gets its own discovery, and why the UPnP scan's Sonos
+// answers are filtered out (see `looks_like_sonos`).
+
+/// The SSDP search target a Sonos `ZonePlayer` answers.
+pub const SONOS_SEARCH_TARGET: &str = "urn:schemas-sonos-com:device:ZonePlayer:1";
+
+/// The port every Sonos control endpoint lives on.
+pub const SONOS_PORT: u16 = 1400;
+
+/// One Sonos zone from the household topology: its display name,
+/// its RINCON uuid, the host its description lives on, and the
+/// uuid of its group's coordinator (itself when standalone).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SonosZone {
+    pub name: String,
+    pub uuid: String,
+    pub host: String,
+    pub coordinator_uuid: String,
+}
+
+fn xml_attr(tag: &str, name: &str) -> Option<String> {
+    let marker = format!("{name}=\"");
+    let start = tag.find(&marker)? + marker.len();
+    let end = tag[start..].find('"')? + start;
+    Some(unescape_basic(&tag[start..end]))
+}
+
+/// The host part of a Sonos description Location URL.
+fn location_host(location: &str) -> String {
+    upnp_host(location)
+}
+
+/// Parse a `GetZoneGroupState` reply into zones (the state value
+/// is itself escaped XML inside the SOAP body, so unescape first
+/// when it arrives that way).
+#[must_use]
+pub fn parse_zone_group_state(body: &str) -> Vec<SonosZone> {
+    let text = if body.contains("&lt;ZoneGroup") {
+        unescape_basic(body)
+    } else {
+        body.to_string()
+    };
+    let mut zones = Vec::new();
+    for group in text.split("<ZoneGroup ").skip(1) {
+        let Some(group_end) = group.find('>') else {
+            continue;
+        };
+        let group_tag = &group[..group_end];
+        let Some(coordinator) = xml_attr(group_tag, "Coordinator") else {
+            continue;
+        };
+        let members = &group[group_end..];
+        for member in members.split("<ZoneGroupMember ").skip(1) {
+            let Some(end) = member.find('>') else {
+                continue;
+            };
+            let tag = &member[..end];
+            let (Some(name), Some(uuid), Some(location)) = (
+                xml_attr(tag, "ZoneName"),
+                xml_attr(tag, "UUID"),
+                xml_attr(tag, "Location"),
+            ) else {
+                continue;
+            };
+            zones.push(SonosZone {
+                name,
+                uuid,
+                host: location_host(&location),
+                coordinator_uuid: coordinator.clone(),
+            });
+        }
+    }
+    zones
+}
+
+/// The `AVTransport` control URL for a Sonos host (the fixed path
+/// every `ZonePlayer` serves it on).
+#[must_use]
+pub fn sonos_avtransport_url(host: &str) -> String {
+    format!("http://{host}:{SONOS_PORT}/MediaRenderer/AVTransport/Control")
+}
+
+/// The device record for one Sonos zone.
+#[must_use]
+pub fn sonos_device(name: String, host: &str) -> CastDevice {
+    CastDevice {
+        name,
+        control_url: sonos_avtransport_url(host),
+        manufacturer: "Sonos".to_string(),
+        sink_mimes: Vec::new(),
+        kind: CastKind::Sonos,
+    }
+}
+
+/// Fetch the household topology from one Sonos host.
+///
+/// # Errors
+/// Returns the transport failure text.
+pub fn sonos_zones(host: &str) -> Result<Vec<SonosZone>, String> {
+    let control = format!("http://{host}:{SONOS_PORT}/ZoneGroupTopology/Control");
+    let args =
+        "<u:GetZoneGroupState xmlns:u=\"urn:schemas-upnp-org:service:ZoneGroupTopology:1\"/>"
+            .to_string();
+    let xml = soap_post(
+        &control,
+        "ZoneGroupTopology",
+        "GetZoneGroupState",
+        &args,
+        Duration::from_secs(5),
+    )?;
+    Ok(parse_zone_group_state(&xml))
+}
+
+/// The zone that actually accepts transport commands for this
+/// device's group (port of `_sonos_coordinator`): Sonos rejects
+/// play and stop sent to a group member that is not the
+/// coordinator. Falls back to the device itself whenever the
+/// topology cannot be read.
+#[must_use]
+pub fn sonos_coordinator_url(device: &CastDevice) -> String {
+    let host = upnp_host(&device.control_url);
+    let Ok(zones) = sonos_zones(&host) else {
+        return device.control_url.clone();
+    };
+    let Some(mine) = zones.iter().find(|zone| zone.host == host) else {
+        return device.control_url.clone();
+    };
+    zones
+        .iter()
+        .find(|zone| zone.uuid == mine.coordinator_uuid)
+        .map_or_else(
+            || device.control_url.clone(),
+            |coordinator| sonos_avtransport_url(&coordinator.host),
+        )
+}
+
+/// Play on a Sonos zone, through its group coordinator, with the
+/// Sonos DIDL shape (port of `sonos_play`).
+///
+/// # Errors
+/// Returns the SOAP failure text when the speaker refuses.
+pub fn sonos_play(device: &CastDevice, url: &str, title: &str, mime: &str) -> Result<(), String> {
+    let coordinator = sonos_coordinator_url(device);
+    let didl = sonos_didl(title, url, mime);
+    upnp_play_with_didl(&coordinator, url, &didl)
+}
+
+/// Stop a Sonos zone, through its group coordinator (port of
+/// `sonos_stop`; failures are swallowed there too).
+pub fn sonos_stop(device: &CastDevice) {
+    let coordinator = sonos_coordinator_url(device);
+    upnp_stop(&coordinator);
+}
+
+/// Set a Sonos zone's own volume, 0-100 (port of
+/// `sonos_set_volume`: the device itself, not the coordinator).
+///
+/// # Errors
+/// Returns the SOAP failure text.
+pub fn sonos_set_volume(device: &CastDevice, level: i64) -> Result<(), String> {
+    upnp_set_volume(&device.control_url, level)
+}
+
+/// Join several Sonos zones into one group so they play in sync
+/// (port of `sonos_group`): the first device becomes the
+/// coordinator; followers leave their current group and are then
+/// pointed at the coordinator's RINCON id. Returns the
+/// coordinator's control URL, the only one that should then be
+/// told to play — sending the same stream to each speaker
+/// separately would leave them audibly out of step.
+#[must_use]
+pub fn sonos_group(devices: &[CastDevice]) -> String {
+    let Some((coordinator, followers)) = devices.split_first() else {
+        return String::new();
+    };
+    let coordinator_host = upnp_host(&coordinator.control_url);
+    let zones = sonos_zones(&coordinator_host).unwrap_or_default();
+    let uuid_for = |host: &str| {
+        zones
+            .iter()
+            .find(|zone| zone.host == host)
+            .map(|zone| zone.uuid.clone())
+    };
+    for follower in followers {
+        let unjoin = "<u:BecomeCoordinatorOfStandaloneGroup xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID></u:BecomeCoordinatorOfStandaloneGroup>";
+        let _ = soap_post(
+            &follower.control_url,
+            "AVTransport",
+            "BecomeCoordinatorOfStandaloneGroup",
+            unjoin,
+            Duration::from_secs(5),
+        );
+    }
+    if !followers.is_empty() {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    if let Some(coordinator_uuid) = uuid_for(&coordinator_host) {
+        for follower in followers {
+            let join = format!(
+                "<u:SetAVTransportURI xmlns:u=\"urn:schemas-upnp-org:service:AVTransport:1\"><InstanceID>0</InstanceID><CurrentURI>x-rincon:{coordinator_uuid}</CurrentURI><CurrentURIMetaData></CurrentURIMetaData></u:SetAVTransportURI>"
+            );
+            let _ = soap_post(
+                &follower.control_url,
+                "AVTransport",
+                "SetAVTransportURI",
+                &join,
+                Duration::from_secs(5),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    coordinator.control_url.clone()
+}
+
+/// Discover Sonos zones natively (port of `sonos_discover`, over
+/// the `ZonePlayer` SSDP answer `SoCo`'s multicast sweep relies on):
+/// each responder's description names it, and the household
+/// topology — when the first speaker answers it — supplies the
+/// authoritative zone names. Sorted by name, duplicates collapsed
+/// on the control URL.
+#[must_use]
+pub fn sonos_discover(timeout_seconds: u64) -> Vec<CastDevice> {
+    let mut devices: Vec<CastDevice> = Vec::new();
+    let mut hosts: Vec<String> = Vec::new();
+    for location in ssdp_search(SONOS_SEARCH_TARGET, timeout_seconds) {
+        let host = location_host(&location);
+        if host.is_empty() || hosts.contains(&host) {
+            continue;
+        }
+        hosts.push(host.clone());
+        let Ok(mut response) = ureq::get(&location).call() else {
+            continue;
+        };
+        let Ok(body) = response.body_mut().read_to_string() else {
+            continue;
+        };
+        if let Some((name, av_url, _cm_url, maker)) = parse_device_description(&location, &body) {
+            if !looks_like_sonos(&name, &maker) {
+                continue;
+            }
+            devices.push(CastDevice {
+                name,
+                control_url: av_url,
+                manufacturer: maker,
+                sink_mimes: Vec::new(),
+                kind: CastKind::Sonos,
+            });
+        }
+    }
+    // The topology renames zones authoritatively and can name
+    // grouped members whose own SSDP answer was missed.
+    if let Some(first) = hosts.first() {
+        if let Ok(zones) = sonos_zones(first) {
+            for zone in &zones {
+                if let Some(device) = devices
+                    .iter_mut()
+                    .find(|device| upnp_host(&device.control_url) == zone.host)
+                {
+                    device.name.clone_from(&zone.name);
+                } else {
+                    devices.push(sonos_device(zone.name.clone(), &zone.host));
+                }
+            }
+        }
+    }
+    devices.sort_by(|a, b| a.name.cmp(&b.name).then(a.control_url.cmp(&b.control_url)));
+    devices
+}
+
+/// How a speaker target receives a source (the speaker half of
+/// Python's per-receiver decision in `casting.py`): a stream the
+/// probe proved is sound alone goes direct; anything else — a TV
+/// channel above all — goes through the proxy's MP3 path, because
+/// a speaker cannot decode the video stream it would otherwise
+/// be handed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpeakerAudioPlan {
+    /// Play the source URL as probed.
+    Direct,
+    /// Convert to MP3 through the stream proxy first.
+    Mp3Proxy,
+}
+
+/// The speaker plan for a Sonos or audio-only target.
+#[must_use]
+pub fn speaker_audio_plan(probed: &ProbedMedia) -> SpeakerAudioPlan {
+    if probed.is_audio_only() {
+        SpeakerAudioPlan::Direct
+    } else {
+        SpeakerAudioPlan::Mp3Proxy
+    }
+}
+
+/// The speaker plan for a `UPnP` renderer, when it is one (port
+/// of `_play_upnp`'s speaker branch): only a raw TS source sent
+/// to a renderer that cannot show video is diverted to sound;
+/// every other source follows the normal `UPnP` path (`None`).
+#[must_use]
+pub fn upnp_speaker_plan(device: &CastDevice, probed: &ProbedMedia) -> Option<SpeakerAudioPlan> {
+    if probed.mime == "video/mp2t" && !supports_video(device) {
+        Some(SpeakerAudioPlan::Mp3Proxy)
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1888,8 +2234,16 @@ impl CastWorker {
                 let event = match job {
                     CastJob::Discover => {
                         // Python's scan order: chromecast first.
+                        // Sonos answers the UPnP scan as an
+                        // unusable ZonePlayer duplicate, so the
+                        // native Sonos scan replaces those entries.
                         let mut devices = chromecast_discover(4);
-                        devices.extend(upnp_discover(4));
+                        devices.extend(
+                            upnp_discover(4)
+                                .into_iter()
+                                .filter(|device| !is_sonos(device)),
+                        );
+                        devices.extend(sonos_discover(4));
                         devices.extend(roku_discover(4));
                         devices.extend(kodi_discover(4));
                         CastEvent::Devices(devices)
@@ -1925,6 +2279,11 @@ impl CastWorker {
                             }
                             CastKind::Kodi => kodi_play(&device.control_url, &url, ("", ""))
                                 .map(|()| device.name.clone()),
+                            CastKind::Sonos => {
+                                let mime = effective_mime(mime.as_deref(), &url);
+                                sonos_play(&device, &url, &title, &mime)
+                                    .map(|()| device.name.clone())
+                            }
                         };
                         CastEvent::Played(request, result)
                     }
@@ -1936,6 +2295,7 @@ impl CastWorker {
                                 chromecast_stop(&mut cc_session, &device);
                             }
                             CastKind::Kodi => kodi_stop(&device.control_url, ("", "")),
+                            CastKind::Sonos => sonos_stop(&device),
                         }
                         CastEvent::Stopped(device.name.clone())
                     }
@@ -2132,6 +2492,168 @@ mod tests {
             (Some("hevc".to_string()), Some("aac".to_string()))
         );
         assert_eq!(parse_codec_banner(""), (None, None));
+    }
+
+    #[test]
+    fn sonos_topology_parses_groups_and_coordinators() {
+        // A GetZoneGroupState reply: the state is escaped XML
+        // inside the SOAP body, two groups, one of two members.
+        let body = "<ZoneGroupState>&lt;ZoneGroups&gt;&lt;ZoneGroup Coordinator=\"RINCON_AAA\" ID=\"RINCON_AAA:1\"&gt;&lt;ZoneGroupMember UUID=\"RINCON_AAA\" Location=\"http://192.168.1.11:1400/xml/device_description.xml\" ZoneName=\"Kitchen\"/&gt;&lt;ZoneGroupMember UUID=\"RINCON_BBB\" Location=\"http://192.168.1.12:1400/xml/device_description.xml\" ZoneName=\"Patio\"/&gt;&lt;/ZoneGroup&gt;&lt;ZoneGroup Coordinator=\"RINCON_CCC\" ID=\"RINCON_CCC:2\"&gt;&lt;ZoneGroupMember UUID=\"RINCON_CCC\" Location=\"http://192.168.1.13:1400/xml/device_description.xml\" ZoneName=\"Study\"/&gt;&lt;/ZoneGroup&gt;&lt;/ZoneGroups&gt;</ZoneGroupState>";
+        let zones = parse_zone_group_state(body);
+        assert_eq!(zones.len(), 3);
+        assert_eq!(zones[0].name, "Kitchen");
+        assert_eq!(zones[0].host, "192.168.1.11");
+        assert_eq!(zones[1].coordinator_uuid, "RINCON_AAA");
+        assert_eq!(zones[2].coordinator_uuid, "RINCON_CCC");
+        assert!(looks_like_sonos("Sonos One", ""));
+        assert!(looks_like_sonos("Speaker", "RINCON_123"));
+        assert!(!looks_like_sonos("TV", "Samsung"));
+        // supports_video: published sinks are believed, silence
+        // falls back to the kind.
+        let amp = CastDevice {
+            name: "Amp".into(),
+            control_url: String::new(),
+            manufacturer: String::new(),
+            sink_mimes: vec!["audio/mpeg".to_string()],
+            kind: CastKind::Upnp,
+        };
+        assert!(!supports_video(&amp));
+        let tv = CastDevice {
+            sink_mimes: vec!["video/mp4".to_string()],
+            ..amp.clone()
+        };
+        assert!(supports_video(&tv));
+        let silent_tv = CastDevice {
+            sink_mimes: Vec::new(),
+            ..amp.clone()
+        };
+        assert!(supports_video(&silent_tv));
+        assert!(!supports_video(&sonos_device("Den".into(), "192.168.1.9")));
+    }
+
+    #[test]
+    fn speaker_plans_divert_video_to_mp3() {
+        // A TV channel (probed TS video) to a speaker goes
+        // through the MP3 path; a radio stream goes direct.
+        let tv = ProbedMedia {
+            mime: "video/mp2t".to_string(),
+            is_audio: Some(false),
+            is_live: true,
+            video_codec: Some("h264".to_string()),
+            audio_codec: Some("aac".to_string()),
+        };
+        assert_eq!(speaker_audio_plan(&tv), SpeakerAudioPlan::Mp3Proxy);
+        let radio = ProbedMedia {
+            mime: "audio/mpeg".to_string(),
+            is_audio: Some(true),
+            is_live: true,
+            video_codec: None,
+            audio_codec: Some("mp3".to_string()),
+        };
+        assert_eq!(speaker_audio_plan(&radio), SpeakerAudioPlan::Direct);
+        // The UPnP speaker branch only diverts raw TS to a
+        // renderer that cannot show video.
+        let amp = CastDevice {
+            name: "Amp".into(),
+            control_url: String::new(),
+            manufacturer: String::new(),
+            sink_mimes: vec!["audio/mpeg".to_string()],
+            kind: CastKind::Upnp,
+        };
+        assert_eq!(
+            upnp_speaker_plan(&amp, &tv),
+            Some(SpeakerAudioPlan::Mp3Proxy)
+        );
+        let tv_device = CastDevice {
+            sink_mimes: vec!["video/mp4".to_string()],
+            ..amp.clone()
+        };
+        assert_eq!(upnp_speaker_plan(&tv_device, &tv), None);
+        assert_eq!(upnp_speaker_plan(&amp, &radio), None);
+    }
+
+    #[test]
+    fn sonos_play_and_stop_hit_the_coordinator_transport() {
+        // Loopback SOAP server: the topology request is refused
+        // (500), so the device is its own coordinator; capture
+        // the AVTransport calls that follow.
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = std::sync::Arc::clone(&captured);
+        let server = std::thread::spawn(move || {
+            listener.set_nonblocking(true).expect("nonblocking");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+            let mut answered = 0;
+            while answered < 3 && std::time::Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    continue;
+                };
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    match stream.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            request.extend_from_slice(&chunk[..n]);
+                            let text = String::from_utf8_lossy(&request);
+                            if let Some(split) = text.find("\r\n\r\n") {
+                                let length: usize = text[..split]
+                                    .lines()
+                                    .find_map(|line| {
+                                        line.to_lowercase()
+                                            .strip_prefix("content-length:")
+                                            .and_then(|v| v.trim().parse().ok())
+                                    })
+                                    .unwrap_or(0);
+                                if text.len() >= split + 4 + length {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).into_owned();
+                seen.lock().expect("lock").push(text.clone());
+                if text.contains("ZoneGroupTopology") {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                    );
+                } else {
+                    let body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"></s:Envelope>";
+                    let _ = stream.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .as_bytes(),
+                    );
+                }
+                answered += 1;
+            }
+        });
+        let device = CastDevice {
+            name: "Den".into(),
+            control_url: format!("http://127.0.0.1:{port}/MediaRenderer/AVTransport/Control"),
+            manufacturer: "Sonos".into(),
+            sink_mimes: Vec::new(),
+            kind: CastKind::Sonos,
+        };
+        sonos_play(&device, "http://example.com/tv", "News", "audio/mpeg").expect("play");
+        sonos_stop(&device);
+        server.join().expect("server");
+        let calls = captured.lock().expect("lock");
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert!(calls[0].contains("SetAVTransportURI"), "{calls:?}");
+        assert!(
+            calls[0].contains("object.item.audioItem.musicTrack"),
+            "{calls:?}"
+        );
+        assert!(calls[1].contains("<u:Play"), "{calls:?}");
+        assert!(calls[2].contains("<u:Stop"), "{calls:?}");
     }
 
     #[test]
