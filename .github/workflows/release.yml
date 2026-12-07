@@ -115,6 +115,25 @@ jobs:
           brew install gettext
           echo "/opt/homebrew/opt/gettext/bin" >> "$GITHUB_PATH"
 
+      # The RAOP session test (and the app itself) spawns ffmpeg;
+      # the Linux leg gets it from apt above, so install it here
+      # too or the macOS/Windows gates fail on a missing binary
+      # that every shipped package bundles.
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg -y --no-progress
+          }
+          ffmpeg -version | Select-Object -First 1
+
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ffmpeg
+          ffmpeg -version | head -1
+
       # The Linux binary gets an $ORIGIN rpath so the libVLC copy
       # bundled beside it in the package is found at runtime.
       - name: Set rpath for bundled libVLC (Linux)
