@@ -1379,14 +1379,60 @@ fn pid_started_after(pid: u32, lock_written: std::time::SystemTime) -> Option<bo
     Some(started > lock_written + Duration::from_secs(2))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, target_os = "linux"))]
 fn pid_started_after(pid: u32, lock_written: std::time::SystemTime) -> Option<bool> {
-    // /proc/<pid> directory mtime is the process start on Linux;
-    // other unixes have no /proc and fall back to the age rule.
+    // /proc/<pid> directory mtime is the process start on Linux.
     let started = std::fs::metadata(format!("/proc/{pid}"))
         .and_then(|meta| meta.modified())
         .ok()?;
     Some(started > lock_written + Duration::from_secs(2))
+}
+
+/// Parse `ps -o etime=` output (`[[dd-]hh:]mm:ss`) into a duration.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn parse_ps_etime(text: &str) -> Option<Duration> {
+    let text = text.trim();
+    let (days, rest) = match text.split_once('-') {
+        Some((days, rest)) => (days.parse::<u64>().ok()?, rest),
+        None => (0, text),
+    };
+    let mut parts = rest.split(':').rev();
+    let seconds: u64 = parts.next()?.parse().ok()?;
+    let minutes: u64 = parts.next()?.parse().ok()?;
+    let hours: u64 = match parts.next() {
+        Some(hours) => hours.parse().ok()?,
+        None => 0,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    let total = days
+        .checked_mul(86_400)?
+        .checked_add(hours.checked_mul(3_600)?)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)?;
+    Some(Duration::new(total, 0))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn pid_started_after(pid: u32, lock_written: std::time::SystemTime) -> Option<bool> {
+    // No /proc off Linux (macOS has none, which left recycled-pid
+    // locks unreclaimable there): `ps` reports the process's
+    // elapsed time in every locale, and the start instant is
+    // now minus that. Running ps once per lock-wait second while
+    // an import is contended is the cheap moment to pay for it.
+    let output = crate::hidden_command("ps")
+        .args(["-o", "etime=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let elapsed = parse_ps_etime(&String::from_utf8_lossy(&output.stdout))?;
+    let lock_age = std::time::SystemTime::now()
+        .duration_since(lock_written)
+        .ok()?;
+    Some(elapsed + Duration::from_secs(2) < lock_age)
 }
 
 #[cfg(not(any(windows, unix)))]
@@ -2299,6 +2345,28 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn ps_etime_parses_all_shapes() {
+        // [[dd-]hh:]mm:ss, as macOS ps prints it.
+        use std::time::Duration;
+        assert_eq!(
+            super::parse_ps_etime("  01:23"),
+            Some(Duration::from_secs(83))
+        );
+        assert_eq!(
+            super::parse_ps_etime("02:03:04"),
+            Some(Duration::from_secs(7_384))
+        );
+        assert_eq!(
+            super::parse_ps_etime("1-10:02:03"),
+            Some(Duration::from_secs(86_400 + 36_123))
+        );
+        assert_eq!(super::parse_ps_etime(""), None);
+        assert_eq!(super::parse_ps_etime("1-2:3:4:5"), None);
+        assert_eq!(super::parse_ps_etime("ab:cd"), None);
     }
 
     #[test]
