@@ -43,24 +43,41 @@ pub fn legacy_channel_key(channel: &Channel) -> String {
         "" => attribute("stream_id"),
         value => value,
     };
-    [
+    let mut key = String::new();
+    for part in [
         attribute("provider-type"),
         attribute("provider-id"),
         stream_id,
         channel.tvg_id.trim(),
         display_name(channel),
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .map(escape_key_part)
-    .collect::<Vec<_>>()
-    .join("|")
+    ] {
+        if part.is_empty() {
+            continue;
+        }
+        if !key.is_empty() {
+            key.push('|');
+        }
+        // Most names need no escaping; borrow them instead of
+        // allocating two fresh strings per part per channel.
+        match escape_key_part(part) {
+            std::borrow::Cow::Borrowed(clean) => key.push_str(clean),
+            std::borrow::Cow::Owned(escaped) => key.push_str(&escaped),
+        }
+    }
+    key
 }
 
 /// Keep the separator out of a field: playlists do name channels "A|B".
 /// Backslashes are escaped first so an escaped separator stays unambiguous.
-fn escape_key_part(part: &str) -> String {
-    part.replace('\\', "\\\\").replace('|', "\\|")
+/// Borrowed when the part needs no escaping (the common case).
+fn escape_key_part(part: &str) -> std::borrow::Cow<'_, str> {
+    if part.contains('\\') {
+        std::borrow::Cow::Owned(part.replace('\\', "\\\\").replace('|', "\\|"))
+    } else if part.contains('|') {
+        std::borrow::Cow::Owned(part.replace('|', "\\|"))
+    } else {
+        std::borrow::Cow::Borrowed(part)
+    }
 }
 
 /// Stable identity for a channel (Python `channel_key`, PR #56):
@@ -452,6 +469,22 @@ impl FavoriteSet {
         self.keys.len()
     }
 
+    /// A cheap content hash of the key list, for caches keyed on
+    /// the favorite set: toggling, replacing or legacy-resolving
+    /// keys changes it, untouched keys keep it. Hashing the keys
+    /// (a handful) beats rescanning every channel to re-derive
+    /// which rows are favorited on each UI tick.
+    #[must_use]
+    pub fn fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.keys.len().hash(&mut hasher);
+        for key in &self.keys {
+            key.hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
@@ -803,6 +836,23 @@ mod tests {
             set,
             FavoriteSet::from_stored(["Bravo".to_owned(), "Alpha".to_owned()])
         );
+    }
+
+    #[test]
+    fn fingerprint_tracks_set_changes() {
+        // The browser's favorite-rows cache keys on this: equal
+        // sets share it, every toggle changes it.
+        let mut set = FavoriteSet::from_stored(["Alpha".to_owned()]);
+        let before = set.fingerprint();
+        assert_eq!(
+            before,
+            FavoriteSet::from_stored(["Alpha".to_owned()]).fingerprint()
+        );
+        let alpha = channel("#EXTINF:-1,Alpha\nu1\n");
+        assert_eq!(set.toggle(&alpha, &[]), Toggle::Removed);
+        assert_ne!(set.fingerprint(), before);
+        assert_eq!(set.toggle(&alpha, &[]), Toggle::Added);
+        assert_eq!(set.fingerprint(), before);
     }
 
     #[test]

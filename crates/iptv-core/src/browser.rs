@@ -27,6 +27,15 @@ pub struct FavoriteToggle {
     pub announcement: String,
 }
 
+/// Cached favorite rows for one model: (model pointer, favorite
+/// fingerprint, rows). See `favorite_rows`.
+type FavoriteCache = std::cell::RefCell<Option<(usize, u64, Arc<Vec<usize>>)>>;
+
+/// Cached unscoped category sizes for one model: (model pointer,
+/// counts). See `category_counts`.
+type CountsCache =
+    std::cell::RefCell<Option<(usize, Arc<std::collections::HashMap<Category, usize>>)>>;
+
 /// Coordinates load/search generations while retaining the last usable playlist.
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // independent load/search state flags
@@ -71,6 +80,19 @@ pub struct BrowserWorker {
     nav_index_building: Option<Arc<BrowseModel>>,
     nav_index_rx:
         Option<std::sync::mpsc::Receiver<(Arc<BrowseModel>, Arc<crate::navindex::NavIndex>)>>,
+    /// Favorite rows for one model+favorites pair (keyed by model
+    /// pointer and the set's fingerprint): deriving them scans
+    /// every channel building its key, which the category sync
+    /// used to pay several times per search. Cleared whenever a
+    /// new model is applied, so a reused allocation address can
+    /// never alias a stale entry.
+    favorite_cache: FavoriteCache,
+    /// Unscoped category sizes for one model (keyed by model
+    /// pointer), computed in one catalogue pass — or read off the
+    /// navigation index — instead of one full scan per category
+    /// (605 categories × 200k channels froze the UI for seconds
+    /// on every search publish). Cleared with `favorite_cache`.
+    counts_cache: CountsCache,
 }
 
 impl BrowserWorker {
@@ -181,6 +203,46 @@ impl BrowserWorker {
     #[must_use]
     pub fn categories(&self) -> Vec<Category> {
         if self.scope.is_none() {
+            // B19: with the navigation index installed, both the
+            // branch list and the flat group list come from its
+            // tables — the category sync runs this on every search
+            // publish, so a full catalogue scan here froze the UI.
+            if let Some(index) = self.nav_index_for(&self.playlist) {
+                let mut list = vec![Category::All, Category::Favorites];
+                if self.branch_sources.is_empty() {
+                    list.extend(
+                        index
+                            .group_names()
+                            .into_iter()
+                            .map(|name| Category::Group(name.to_owned())),
+                    );
+                    return list;
+                }
+                let mut ordered: Vec<&str> = Vec::new();
+                for known in &self.branch_sources {
+                    if index.scope_positions(known).is_some() && !ordered.contains(&known.as_str())
+                    {
+                        ordered.push(known);
+                    }
+                }
+                for scope in index.scopes() {
+                    if !self.branch_sources.contains(scope) {
+                        ordered.push(scope);
+                    }
+                }
+                for scope in ordered {
+                    list.push(Category::PlaylistAll(scope.to_owned()));
+                    let mut names = index.scope_group_names(scope);
+                    names.sort_unstable();
+                    names.dedup();
+                    list.extend(
+                        names
+                            .into_iter()
+                            .map(|name| Category::PlaylistGroup(scope.to_owned(), name.to_owned())),
+                    );
+                }
+                return list;
+            }
             if !self.branch_sources.is_empty() {
                 return crate::categories::branch_categories(
                     self.playlist.channels(),
@@ -195,12 +257,7 @@ impl BrowserWorker {
         if let (Some(scope), Some(index)) = (&self.scope, self.nav_index_for(&self.playlist)) {
             let mut list = vec![Category::All, Category::Favorites];
             let mut seen = std::collections::HashSet::new();
-            for raw in index.scope_group_names(scope) {
-                let name = if raw.is_empty() {
-                    crate::categories::UNCATEGORIZED
-                } else {
-                    raw
-                };
+            for name in index.scope_group_names(scope) {
                 if seen.insert(name.to_owned()) {
                     list.push(Category::Group(name.to_owned()));
                 }
@@ -407,10 +464,26 @@ impl BrowserWorker {
     /// Favorited channels present in the current playlist (display
     /// counts). Scoped to the active playlist scope (B20): the label
     /// must agree with the visible source.
+    /// Favorited rows of `model`, cached against the model and
+    /// the favorite set so the category sync does not rebuild
+    /// every channel's key on every search publish.
+    fn favorite_rows(&self, model: &Arc<BrowseModel>) -> Vec<usize> {
+        let model_ptr = Arc::as_ptr(model) as usize;
+        let fingerprint = self.favorites.fingerprint();
+        if let Some((ptr, print, rows)) = self.favorite_cache.borrow().as_ref() {
+            if *ptr == model_ptr && *print == fingerprint {
+                return rows.to_vec();
+            }
+        }
+        let rows = self.favorites.favorite_indexes(model.channels());
+        *self.favorite_cache.borrow_mut() = Some((model_ptr, fingerprint, Arc::new(rows.clone())));
+        rows
+    }
+
     #[must_use]
     pub fn favorite_count(&self) -> usize {
         let channels = self.playlist.channels();
-        let indexes = self.favorites.favorite_indexes(channels);
+        let indexes = self.favorite_rows(&self.playlist);
         let Some(scope) = &self.scope else {
             return indexes.len();
         };
@@ -468,18 +541,108 @@ impl BrowserWorker {
     }
 
     /// The projected playlist rows for `category` on `model`: the
-    /// category's rows with the playlist scope applied.
+    /// category's rows with the playlist scope applied. With the
+    /// navigation index installed, the category rows are its stored
+    /// positions (one conversion, no catalogue scan) — this runs on
+    /// the UI thread on every search and every category arrow.
+    /// Favorites always derive through the cached favorite rows.
     fn rows_for(&self, model: &Arc<BrowseModel>, category: &Category) -> Vec<usize> {
-        self.scoped_rows(
-            model,
-            category_rows(model.channels(), category, &self.favorites),
-        )
+        if let Some(nav) = self.nav_index_for(model) {
+            let positions: Option<Vec<usize>> = match category {
+                Category::All => match &self.scope {
+                    None => Some((0..model.channels().len()).collect()),
+                    Some(scope) => nav.scope_positions(scope).map(positions_to_usize),
+                },
+                Category::Group(name) => nav.group_positions(name).map(positions_to_usize),
+                Category::PlaylistAll(scope) => nav.scope_positions(scope).map(positions_to_usize),
+                Category::PlaylistGroup(scope, name) => nav
+                    .scope_group_positions(scope, name)
+                    .map(positions_to_usize),
+                Category::Favorites => None,
+            };
+            if let Some(positions) = positions {
+                return self.scoped_rows(model, positions);
+            }
+            if !matches!(category, Category::Favorites) {
+                // A nav-backed category with no entry is empty; the
+                // scope filter over no rows stays no rows.
+                return Vec::new();
+            }
+        }
+        let rows = match category {
+            Category::Favorites => self.favorite_rows(model),
+            _ => category_rows(model.channels(), category, &self.favorites),
+        };
+        self.scoped_rows(model, rows)
+    }
+
+    /// Unscoped size of every category of the current playlist, in
+    /// one navigation-index read or one catalogue pass, cached for
+    /// the model: the tree's per-category counts. (The branch
+    /// labels that read these show only in the unscoped view;
+    /// `category_row_count` applies the active scope itself.)
+    #[must_use]
+    pub fn category_counts(&self) -> Arc<std::collections::HashMap<Category, usize>> {
+        let model_ptr = Arc::as_ptr(&self.playlist) as usize;
+        if let Some((ptr, counts)) = self.counts_cache.borrow().as_ref() {
+            if *ptr == model_ptr {
+                return Arc::clone(counts);
+            }
+        }
+        let mut counts: std::collections::HashMap<Category, usize> =
+            std::collections::HashMap::new();
+        counts.insert(Category::All, self.playlist.channels().len());
+        counts.insert(
+            Category::Favorites,
+            self.favorite_rows(&self.playlist).len(),
+        );
+        if let Some(nav) = self.nav_index_for(&self.playlist) {
+            for scope in nav.scopes() {
+                counts.insert(
+                    Category::PlaylistAll(scope.clone()),
+                    nav.scope_positions(scope).map_or(0, <[u32]>::len),
+                );
+                for name in nav.scope_group_names(scope) {
+                    counts.insert(
+                        Category::PlaylistGroup(scope.clone(), name.to_owned()),
+                        nav.scope_group_positions(scope, name)
+                            .map_or(0, <[u32]>::len),
+                    );
+                }
+            }
+            for name in nav.group_names() {
+                counts.insert(
+                    Category::Group(name.to_owned()),
+                    nav.group_positions(name).map_or(0, <[u32]>::len),
+                );
+            }
+        } else {
+            for channel in self.playlist.channels() {
+                let scope = crate::categories::playlist_id(channel).to_owned();
+                let group = crate::categories::group_name(channel).to_owned();
+                *counts
+                    .entry(Category::PlaylistAll(scope.clone()))
+                    .or_insert(0) += 1;
+                *counts
+                    .entry(Category::PlaylistGroup(scope, group.clone()))
+                    .or_insert(0) += 1;
+                *counts.entry(Category::Group(group)).or_insert(0) += 1;
+            }
+        }
+        let counts = Arc::new(counts);
+        *self.counts_cache.borrow_mut() = Some((model_ptr, Arc::clone(&counts)));
+        counts
     }
 
     /// How many channels `category` currently shows (N22: the
     /// per-playlist branch leaves carry Python's channel counts).
+    /// Unscoped, this is one cached-counts lookup; scoped, it
+    /// applies the active playlist scope to the category rows.
     #[must_use]
     pub fn category_row_count(&self, category: &Category) -> usize {
+        if self.scope.is_none() {
+            return self.category_counts().get(category).copied().unwrap_or(0);
+        }
         self.rows_for(&self.playlist, category).len()
     }
 
@@ -587,6 +750,10 @@ impl BrowserWorker {
     }
 
     fn apply_model(&mut self, loaded: &Arc<BrowseModel>, query: &str) {
+        // A new model retires the pointer-keyed projection caches
+        // (see the cache fields): every model enters through here.
+        *self.favorite_cache.borrow_mut() = None;
+        *self.counts_cache.borrow_mut() = None;
         // A group that vanished from the replacement cannot stay active;
         // the sentinels always exist. Favorites survive by stable key.
         let category_gone = match &self.category {
@@ -631,6 +798,13 @@ impl BrowserWorker {
     }
 }
 
+fn positions_to_usize(positions: &[u32]) -> Vec<usize> {
+    positions
+        .iter()
+        .filter_map(|&position| usize::try_from(position).ok())
+        .collect()
+}
+
 fn announced_name(name: &str) -> &str {
     if name.is_empty() {
         "Unnamed channel"
@@ -640,9 +814,12 @@ fn announced_name(name: &str) -> &str {
 }
 
 /// A browse model with provider channels appended in arrival order.
-fn merged_with_extras(model: &BrowseModel, extras: &[crate::Channel]) -> Arc<BrowseModel> {
+/// With no extras the model itself is shared, never cloned: this
+/// runs on the UI thread at load time, and cloning a 500k-channel
+/// catalogue there froze the window before the list ever appeared.
+fn merged_with_extras(model: &Arc<BrowseModel>, extras: &[crate::Channel]) -> Arc<BrowseModel> {
     if extras.is_empty() {
-        return Arc::new(model.clone());
+        return Arc::clone(model);
     }
     let mut channels = model.channels().to_vec();
     channels.extend(extras.iter().cloned());
@@ -890,6 +1067,78 @@ mod tests {
         // A scoped search through the index names the same rows.
         browser.search("prov".to_string());
         assert_eq!(wait_results(&mut browser, "prov").len(), 1);
+    }
+
+    #[test]
+    fn branch_categories_and_counts_match_the_scan_oracle() {
+        // The tree sync runs categories()+counts on every search
+        // publish: both the scan path and the navigation-index
+        // path must agree with a plain category_rows scan, in
+        // picker order with sorted groups (Python branch mode).
+        let dir = std::env::temp_dir().join("iptv-branch-counts-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("first.m3u");
+        let second = dir.join("second.m3u");
+        std::fs::write(
+            &first,
+            "#EXTM3U\n\
+             #EXTINF:-1 group-title=\"News\",Alpha\nhttp://a/1\n\
+             #EXTINF:-1 group-title=\"Sport\",Beta\nhttp://a/2\n\
+             #EXTINF:-1 group-title=\"News\",Gamma\nhttp://a/3\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &second,
+            "#EXTM3U\n\
+             #EXTINF:-1 group-title=\"News\",Delta\nhttp://b/1\n\
+             #EXTINF:-1,Epsilon\nhttp://b/2\n",
+        )
+        .unwrap();
+        let sources = vec![
+            crate::sources::PlaylistSource::new(first.to_string_lossy()),
+            crate::sources::PlaylistSource::new(second.to_string_lossy()),
+        ];
+        let (first_id, second_id) = (sources[0].scope_id(), sources[1].scope_id());
+        let mut browser = BrowserWorker::default();
+        // Picker order reversed on purpose.
+        browser.set_branch_sources(vec![second_id.clone(), first_id.clone()]);
+        browser.load_sources(sources);
+        assert_eq!(wait_results(&mut browser, "").len(), 5);
+        let expected = vec![
+            Category::All,
+            Category::Favorites,
+            Category::PlaylistAll(second_id.clone()),
+            Category::PlaylistGroup(second_id.clone(), "News".to_string()),
+            Category::PlaylistGroup(
+                second_id.clone(),
+                crate::categories::UNCATEGORIZED.to_string(),
+            ),
+            Category::PlaylistAll(first_id.clone()),
+            Category::PlaylistGroup(first_id.clone(), "News".to_string()),
+            Category::PlaylistGroup(first_id.clone(), "Sport".to_string()),
+        ];
+        assert_eq!(browser.categories(), expected);
+        // Wait for the navigation index, then require the same
+        // answers from it.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while browser.nav_index_for(&browser.playlist).is_none() {
+            browser.pump_nav_index();
+            assert!(Instant::now() < deadline, "nav index never installed");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(browser.categories(), expected);
+        let channels = browser.all_channels();
+        let counts = browser.category_counts();
+        for category in &expected {
+            let oracle =
+                crate::categories::category_rows(&channels, category, browser.favorites()).len();
+            assert_eq!(
+                counts.get(category).copied().unwrap_or(0),
+                oracle,
+                "{category:?}"
+            );
+            assert_eq!(browser.category_row_count(category), oracle, "{category:?}");
+        }
     }
 
     #[test]
