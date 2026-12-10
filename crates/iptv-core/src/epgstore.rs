@@ -27,6 +27,60 @@ fn norm_name(display_name: &str) -> String {
     canonicalize_name(&strip_noise_words(display_name))
 }
 
+/// Rebuild a programmes table written by the Python client
+/// (`channel_id` plus UTC text times) in this store's shape
+/// (`channel` plus epoch seconds), keeping every parseable row.
+/// The two builds share one database path, and the schema batch
+/// in `open` indexes `programmes(channel, ...)` — on a Python
+/// database that failed every open, so no guide ever loaded.
+fn convert_python_programmes(conn: &Connection) -> Result<(), String> {
+    let columns: Vec<String> = {
+        let mut statement = conn
+            .prepare("PRAGMA table_info(programmes)")
+            .map_err(|e| e.to_string())?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| e.to_string())?;
+        let mut names = Vec::new();
+        for row in rows {
+            names.push(row.map_err(|e| e.to_string())?);
+        }
+        names
+    };
+    if !columns.iter().any(|c| c == "channel_id") || columns.iter().any(|c| c == "channel") {
+        return Ok(());
+    }
+    // Python stores UTC as "%Y%m%d%H%M%S" text; rebuild the dashed
+    // form SQLite's unixepoch() parses.
+    let epoch = |col: &str| {
+        format!(
+            "CAST(unixepoch(substr({col},1,4)||'-'||substr({col},5,2)||'-'||substr({col},7,2)
+             ||' '||substr({col},9,2)||':'||substr({col},11,2)||':'||substr({col},13,2)) AS INTEGER)"
+        )
+    };
+    conn.execute_batch(&format!(
+        "ALTER TABLE programmes RENAME TO programmes_python;
+         CREATE TABLE programmes (
+             channel TEXT NOT NULL,
+             start INTEGER NOT NULL,
+             stop INTEGER NOT NULL,
+             title TEXT NOT NULL,
+             description TEXT NOT NULL,
+             episode TEXT NOT NULL DEFAULT '',
+             subtitle TEXT NOT NULL DEFAULT ''
+         );
+         INSERT INTO programmes (channel, start, stop, title, description, episode, subtitle)
+             SELECT channel_id, {start}, {stop}, COALESCE(title, ''),
+                    COALESCE(description, ''), COALESCE(episode, ''), COALESCE(subtitle, '')
+             FROM programmes_python
+             WHERE length(start) >= 14 AND length(end) >= 14;
+         DROP TABLE programmes_python;",
+        start = epoch("start"),
+        stop = epoch("end"),
+    ))
+    .map_err(|e| e.to_string())
+}
+
 impl EpgStore {
     /// Open (creating if needed) the store and ensure the schema,
     /// migrating databases written before per-source tracking.
@@ -55,6 +109,7 @@ impl EpgStore {
         ] {
             let _ = conn.execute_batch(pragma);
         }
+        convert_python_programmes(&conn)?;
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS channels (
                  id TEXT PRIMARY KEY,
@@ -1263,6 +1318,82 @@ fn pid_exists(_pid: u32) -> Option<bool> {
     None
 }
 
+/// Whether the process now holding `pid` started after the lock
+/// file was written. A live pid is not proof of ownership: pids
+/// are reused, and a dead importer's recycled pid (an unrelated
+/// `cmd.exe` here) made `pid_exists` vouch for a stale lock
+/// forever, so every import waited out its 30-minute timeout.
+#[cfg(windows)]
+#[allow(unsafe_code)] // audited exception: see Cargo.toml lints note
+fn pid_started_after(pid: u32, lock_written: std::time::SystemTime) -> Option<bool> {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        fn GetProcessTimes(
+            handle: *mut std::ffi::c_void,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    // SAFETY: handles and out-parameters as in pid_exists; the
+    // creation time is read once and the handle closed once.
+    let handle = unsafe { OpenProcess(0x1000, 0, pid) };
+    if handle.is_null() {
+        return None;
+    }
+    let mut creation = FileTime { low: 0, high: 0 };
+    let mut exit = FileTime { low: 0, high: 0 };
+    let mut kernel = FileTime { low: 0, high: 0 };
+    let mut user = FileTime { low: 0, high: 0 };
+    let ok = unsafe {
+        GetProcessTimes(
+            handle,
+            &raw mut creation,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    unsafe {
+        CloseHandle(handle);
+    }
+    if ok == 0 {
+        return None;
+    }
+    // FILETIME ticks are 100 ns since 1601; the Unix epoch starts
+    // 11,644,473,600 seconds later.
+    let ticks = (u64::from(creation.high) << 32) | u64::from(creation.low);
+    let unix_ticks = ticks.checked_sub(116_444_736_000_000_000)?;
+    let started = std::time::SystemTime::UNIX_EPOCH
+        + Duration::new(
+            unix_ticks / 10_000_000,
+            u32::try_from((unix_ticks % 10_000_000) * 100).ok()?,
+        );
+    Some(started > lock_written + Duration::from_secs(2))
+}
+
+#[cfg(unix)]
+fn pid_started_after(pid: u32, lock_written: std::time::SystemTime) -> Option<bool> {
+    // /proc/<pid> directory mtime is the process start on Linux;
+    // other unixes have no /proc and fall back to the age rule.
+    let started = std::fs::metadata(format!("/proc/{pid}"))
+        .and_then(|meta| meta.modified())
+        .ok()?;
+    Some(started > lock_written + Duration::from_secs(2))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn pid_started_after(_pid: u32, _lock_written: std::time::SystemTime) -> Option<bool> {
+    None
+}
+
 /// Try to take the import lock, waiting up to `max_wait` for a
 /// live owner. A lock whose owner has exited (checked after it
 /// is a second old, as in Python) is reclaimed at once; a lock
@@ -1289,17 +1420,24 @@ fn try_acquire_import_lock(db_path: &Path, max_wait: Duration) -> Option<ImportL
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                let age = std::fs::metadata(&lock_path)
+                let lock_written = std::fs::metadata(&lock_path)
                     .and_then(|meta| meta.modified())
-                    .ok()
+                    .ok();
+                let age = lock_written
                     .and_then(|modified| modified.elapsed().ok())
                     .unwrap_or(Duration::ZERO);
                 let owner = std::fs::read_to_string(&pid_path)
                     .ok()
                     .and_then(|text| text.trim().parse::<u32>().ok());
                 let owner_known = owner.and_then(pid_exists);
-                let owner_exited =
-                    matches!(owner_known, Some(false)) && age > Duration::from_secs(1);
+                // A live pid that only started after the lock was
+                // written is a recycled pid, not the lock's owner.
+                let pid_reused = match (owner, lock_written) {
+                    (Some(pid), Some(written)) => pid_started_after(pid, written),
+                    _ => None,
+                };
+                let owner_exited = (matches!(owner_known, Some(false)) || pid_reused == Some(true))
+                    && age > Duration::from_secs(1);
                 let stale =
                     owner_exited || (owner_known.is_none() && age > Duration::from_hours(2));
                 if stale {
@@ -1768,6 +1906,50 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    #[test]
+    fn opens_python_shaped_store_and_converts_programmes() {
+        let path = std::env::temp_dir().join(format!(
+            "iptv-epg-python-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE channels (id TEXT PRIMARY KEY, display_name TEXT,
+                     norm_name TEXT, group_tag TEXT, last_seen INTEGER);
+                 CREATE TABLE programmes (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                     channel_id TEXT, title TEXT, start TEXT, end TEXT,
+                     description TEXT, episode TEXT, subtitle TEXT,
+                     FOREIGN KEY(channel_id) REFERENCES channels(id),
+                     UNIQUE(channel_id, start, end));
+                 CREATE TABLE channel_sources (channel_id TEXT, source_key TEXT,
+                     PRIMARY KEY (channel_id, source_key));
+                 INSERT INTO channels VALUES ('160285', 'CNN', 'cnn', '', 1);
+                 INSERT INTO programmes (channel_id, title, start, end, description, episode, subtitle)
+                     VALUES ('160285', 'CNN Newsroom', '20261101050000', '20261101053000', 'News.', '', '');",
+            )
+            .unwrap();
+        }
+        let store = EpgStore::open(&path).unwrap();
+        // 2026-11-01 05:00 UTC = 1793509200; the row must survive
+        // the conversion, not just the open.
+        let rows = store
+            .programmes_between("160285", 1_793_509_200, 1_793_511_000)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "CNN Newsroom");
+        assert_eq!(
+            (rows[0].start, rows[0].stop),
+            (1_793_509_200, 1_793_511_000)
+        );
+        drop(store);
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Python `insert_channel`: an id two sources define with
     /// different names is split, the later source's copy qualified as
     /// `epg:<source>:<id>`; a shared id with the same name stays one;
@@ -2083,6 +2265,39 @@ mod tests {
             std::process::id().to_string()
         );
         drop(guard);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn import_lock_reclaims_a_recycled_pids_lock() {
+        use std::time::{Duration, SystemTime};
+        // A live process whose pid was recycled: it started just
+        // now, but the lock it supposedly owns was written earlier.
+        #[cfg(windows)]
+        let mut child = crate::hidden_command("cmd")
+            .args(["/c", "ping", "-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut child = crate::hidden_command("sleep").arg("30").spawn().unwrap();
+        let dir = lock_test_dir("recycled");
+        let db_path = dir.join("epg.db");
+        let (lock_path, pid_path) = super::import_lock_paths(&db_path);
+        std::fs::write(&lock_path, b"locked").unwrap();
+        std::fs::write(&pid_path, child.id().to_string()).unwrap();
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&lock_path)
+            .unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_mins(1))
+            .unwrap();
+        drop(file);
+        let guard = super::try_acquire_import_lock(&db_path, Duration::ZERO)
+            .expect("a recycled pid's lock is reclaimed");
+        drop(guard);
+        let _ = child.kill();
+        let _ = child.wait();
         std::fs::remove_dir_all(&dir).ok();
     }
 

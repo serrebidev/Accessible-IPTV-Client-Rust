@@ -635,6 +635,11 @@ struct ScanOutcome {
     result: Result<(Vec<iptv_core::saved_searches::RuleResult>, usize), String>,
 }
 
+/// The suffix worker's matches held for the Channels highlight:
+/// (playlist pointer, guide generation, matches). See the
+/// `guide_matches` field.
+type GuideMatches = Rc<RefCell<Option<(usize, u64, Arc<iptv_core::epg::GuideMatchCache>)>>>;
+
 #[derive(Clone)]
 struct Wiring {
     browser: Rc<RefCell<BrowserWorker>>,
@@ -648,6 +653,12 @@ struct Wiring {
     player: Rc<RefCell<PlayerState>>,
     epg: Rc<RefCell<Option<Arc<EpgSnapshot>>>>,
     epg_suffixes: Rc<EpgSuffixes>,
+    /// The suffix worker's playlist-wide guide matches, for the
+    /// Channels highlight: (playlist pointer, guide generation,
+    /// matches). Arrowing rows reads the match from here instead
+    /// of re-running the scored matcher per row (tens of
+    /// milliseconds a row on name-matched guides).
+    guide_matches: GuideMatches,
     /// The row-suffix rebuild pipeline (validation 0070): the
     /// worker reuses the shared guide indexes and owns the
     /// playlist match cache; the UI only dispatches jobs and
@@ -1591,6 +1602,7 @@ fn bind_browser(
         player: Rc::new(RefCell::new(PlayerState::default())),
         epg: Rc::new(RefCell::new(None)),
         epg_suffixes: suffixes,
+        guide_matches: Rc::new(RefCell::new(None)),
         suffix_worker: Rc::new(SuffixWorker::new()),
         suffix_pending: Rc::new(std::cell::Cell::new(false)),
         suffix_generation: Rc::new(std::cell::Cell::new(0)),
@@ -2593,9 +2605,9 @@ fn bind_actions(_frame: Frame, wiring: &Wiring, controls: Controls) {
         let Some(selection) = category.get_selection() else {
             return;
         };
-        // N22: after a sync, the selected item maps to the first
-        // row whose text path matches its own — a branch header
-        // owns no row and changes nothing. Before the first sync
+        // N22: after a sync, the selected item resolves through
+        // the by-item map recorded at build time — a branch header
+        // owns no entry and changes nothing. Before the first sync
         // the tree still shows its two placeholder rows, which the
         // top-level position maps onto the sentinel categories.
         let chosen = {
@@ -2605,13 +2617,9 @@ fn bind_actions(_frame: Frame, wiring: &Wiring, controls: Controls) {
                     [Category::All, Category::Favorites].get(position).cloned()
                 })
             } else {
-                tree_item_text_path(category, u64::from(&selection)).and_then(|path| {
-                    state
-                        .rows
-                        .iter()
-                        .find(|row| category_row_text_path(row) == path)
-                        .map(|row| row.category.clone())
-                })
+                // O(1) by-item map from the last tree build: this
+                // handler runs on every tree arrow.
+                state.by_item.get(&u64::from(&selection)).cloned()
             }
         };
         let Some(chosen) = chosen else {
@@ -4081,16 +4089,42 @@ fn open_reminder_window(wiring: &Wiring, _status: Status, reminder: &Reminder) {
 /// guide surface is live: `None` when the channel has no guide
 /// match at all (distinct from a match with nothing on).
 fn guide_now_next(wiring: &Wiring, channel: &Channel) -> Option<NowNext> {
+    guide_now_next_at(wiring, channel, None)
+}
+
+/// `guide_now_next` with the channel's playlist index, when the
+/// caller has it (the Channels highlight): the suffix worker's
+/// background match cache answers for that row first — same
+/// matcher, already run over the whole catalogue — and the
+/// scored matcher runs only until the first suffix build lands
+/// or after the playlist/guide moves on.
+fn guide_now_next_at(
+    wiring: &Wiring,
+    channel: &Channel,
+    playlist_index: Option<usize>,
+) -> Option<NowNext> {
     if !wiring.persist.config.borrow().bool_or("epg_enabled", true) {
         return None;
     }
     let now = now_epoch();
     if let Some(snapshot) = wiring.epg.borrow().as_ref() {
-        let id = match_guide_channel(
-            channel,
-            &snapshot.indexes,
-            Some(&snapshot.indexes.known_ids),
-        )?;
+        let cached: Option<Option<String>> = playlist_index.and_then(|index| {
+            let slot = wiring.guide_matches.borrow();
+            slot.as_ref()
+                .filter(|(ptr, generation, _)| {
+                    *ptr == wiring.model.borrow().playlist_ptr()
+                        && *generation == snapshot.generation
+                })
+                .and_then(|(_, _, cache)| cache.matches().get(index).cloned())
+        });
+        let id = match cached {
+            Some(cached_id) => cached_id?,
+            None => match_guide_channel(
+                channel,
+                &snapshot.indexes,
+                Some(&snapshot.indexes.known_ids),
+            )?,
+        };
         let (current, next) = snapshot.guide.now_next(&id, now);
         return Some(NowNext { current, next });
     }
@@ -7754,6 +7788,7 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         player: Rc::clone(&wiring.player),
         epg: Rc::clone(&wiring.epg),
         epg_suffixes: Rc::clone(&wiring.epg_suffixes),
+        guide_matches: Rc::clone(&wiring.guide_matches),
         suffix_worker: Rc::clone(&wiring.suffix_worker),
         suffix_pending: Rc::clone(&wiring.suffix_pending),
         suffix_generation: Rc::clone(&wiring.suffix_generation),
@@ -12221,7 +12256,7 @@ fn bind_epg_highlight(
         // and its description (audit E10) — not just a bare
         // description or a placeholder when a next programme
         // exists.
-        if let Some(entry) = guide_now_next(&wiring, &channel) {
+        if let Some(entry) = guide_now_next_at(&wiring, &channel, Some(index)) {
             set_value_if_changed(
                 episode_description,
                 &epg_info_message(entry.current.as_ref(), entry.next.as_ref()),
@@ -20021,6 +20056,13 @@ fn finish_epg_auto_import(wiring: &Wiring, sources: Vec<String>, usable: bool) {
     };
     if should_import {
         start_epg_load(wiring, sources);
+    } else {
+        iptv_core::applog::info(
+            "epg",
+            &format!(
+                "Automatic guide import not due (stored guide usable: {usable}); will check again later."
+            ),
+        );
     }
 }
 
@@ -20044,6 +20086,10 @@ fn start_manual_epg_import(wiring: &Wiring, sources: Vec<String>) -> bool {
 }
 
 fn start_epg_load(wiring: &Wiring, sources: Vec<String>) {
+    iptv_core::applog::info(
+        "epg",
+        &format!("Guide load started: {} source(s).", sources.len()),
+    );
     wiring
         .epg_inflight_sources
         .borrow_mut()
@@ -31663,6 +31709,12 @@ struct CategoryRow {
 #[derive(Default)]
 struct CategoryTreeState {
     rows: Vec<CategoryRow>,
+    /// Tree item id value → category, recorded when the tree is
+    /// built: a selection change (every tree arrow) resolves its
+    /// category here in O(1) instead of walking the whole tree
+    /// reading item texts and comparing every row's text path.
+    /// Branch headers own no entry, so selecting one is a no-op.
+    by_item: std::collections::HashMap<u64, Category>,
 }
 
 /// A row's tree text path: its parts' texts, the last one carrying
@@ -31673,29 +31725,6 @@ fn category_row_text_path(row: &CategoryRow) -> Vec<String> {
         *text = iptv_core::categories::category_leaf_text(&row.label, &part.text);
     }
     texts
-}
-
-/// The text path from the hidden root to the tree item with this
-/// id value, or None when it is not in the tree.
-fn tree_item_text_path(control: TreeCtrl, target: u64) -> Option<Vec<String>> {
-    fn walk(control: TreeCtrl, parent: &TreeItemId, target: u64, path: &mut Vec<String>) -> bool {
-        let Some((first, mut cookie)) = control.get_first_child(parent) else {
-            return false;
-        };
-        let mut child = Some(first);
-        while let Some(item) = child {
-            path.push(control.get_item_text(&item).unwrap_or_default());
-            if u64::from(&item) == target || walk(control, &item, target, path) {
-                return true;
-            }
-            path.pop();
-            child = control.get_next_child(parent, &mut cookie);
-        }
-        false
-    }
-    let root = control.get_root_item()?;
-    let mut path = Vec::new();
-    walk(control, &root, target, &mut path).then_some(path)
 }
 
 /// The tree item at a text path below the hidden root; the first
@@ -31757,15 +31786,20 @@ fn group_path_parts(group: &str) -> Vec<CategoryPathPart> {
 fn category_rows_display(
     browser: &BrowserWorker,
     branch_labels: &std::collections::BTreeMap<String, String>,
+    counts: &std::collections::HashMap<Category, usize>,
+    favorite_count: usize,
 ) -> Vec<CategoryRow> {
-    let favorite_count = browser.favorite_count();
+    // One counts lookup per branch leaf: the counts map is built
+    // in a single catalogue pass (or read off the navigation
+    // index), never one scan per category.
+    let count_of = |category: &Category| counts.get(category).copied().unwrap_or(0);
     browser
         .categories()
         .iter()
         .map(|category| match category {
             Category::PlaylistAll(scope) => CategoryRow {
                 category: category.clone(),
-                label: format!("All Channels ({})", browser.category_row_count(category)),
+                label: format!("All Channels ({})", count_of(category)),
                 path: vec![
                     branch_path_part(scope, branch_labels),
                     category_path_part("All Channels"),
@@ -31777,7 +31811,7 @@ fn category_rows_display(
 
                 CategoryRow {
                     category: category.clone(),
-                    label: format!("{group} ({})", browser.category_row_count(category)),
+                    label: format!("{group} ({})", count_of(category)),
                     path,
                 }
             }
@@ -31819,8 +31853,11 @@ fn sync_category_control(
     branch_labels: &std::collections::BTreeMap<String, String>,
 ) {
     let browser = browser.borrow();
-    let current = category_rows_display(&browser, branch_labels);
+    // Favorite count and category counts each resolve once per
+    // sync (cached in the browser), not once per row or label.
     let favorite_count = browser.favorite_count();
+    let counts = browser.category_counts();
+    let current = category_rows_display(&browser, branch_labels, &counts, favorite_count);
     let favorites_active = browser.active_category() == &Category::Favorites;
     // B20: a changed favorite count alone (toggle from All Channels,
     // a scope switch) must rebuild the label too — it used to stay
@@ -31832,6 +31869,8 @@ fn sync_category_control(
         if let Some(root) = control.get_root_item() {
             control.delete_children(&root);
             let mut path_items: std::collections::HashMap<Vec<String>, TreeItemId> =
+                std::collections::HashMap::new();
+            let mut by_item: std::collections::HashMap<u64, Category> =
                 std::collections::HashMap::new();
             let mut built = true;
             'rows: for row in &current {
@@ -31861,6 +31900,11 @@ fn sync_category_control(
                             item,
                             &iptv_core::categories::category_leaf_text(&row.label, &part.text),
                         );
+                        // First row wins a shared leaf item, as the
+                        // old text-path search did.
+                        by_item
+                            .entry(u64::from(item))
+                            .or_insert_with(|| row.category.clone());
                     }
                     parent = item;
                 }
@@ -31873,7 +31917,11 @@ fn sync_category_control(
                         control.expand(item);
                     }
                 }
-                state.borrow_mut().rows = current;
+                {
+                    let mut state = state.borrow_mut();
+                    state.by_item = by_item;
+                    state.rows = current;
+                }
             }
         }
         last_count.set(favorite_count);
@@ -32062,6 +32110,15 @@ fn drain_suffix_results(wiring: &Wiring, list: ListCtrl) {
             wiring.model.borrow().playlist_ptr(),
         ) {
             continue;
+        }
+        // The build's matches serve the Channels highlight until
+        // the playlist or guide moves on (see `guide_now_next_at`).
+        if let Some(matches) = &result.matches {
+            *wiring.guide_matches.borrow_mut() = Some((
+                result.playlist_ptr,
+                result.guide_generation,
+                Arc::clone(matches),
+            ));
         }
         let Some(suffixes) = result.suffixes else {
             // The store could not be read: keep the on-screen

@@ -1152,6 +1152,46 @@ fn us_colon_hit(lowered: &str) -> bool {
     false
 }
 
+/// Everything the scorer needs to know about one guide candidate,
+/// computed once per guide channel. Scoring recomputed all of this
+/// per (playlist, candidate) pair; over a 93k-channel playlist and
+/// a 100k-channel guide that never finished.
+#[derive(Clone, Debug)]
+pub struct CandidateSide {
+    family: String,
+    callsigns: HashSet<String>,
+    tokens: HashSet<String>,
+    numbers: BTreeSet<String>,
+    zone: String,
+    timeshift: i64,
+    brand_key: String,
+    hbo_raw: String,
+    markets: HashSet<String>,
+    provinces: HashSet<String>,
+    display_lower: String,
+}
+
+/// Prepare one guide candidate for repeated scoring.
+#[must_use]
+pub fn prepare_candidate(epg_id: &str, display: &str) -> CandidateSide {
+    let norm = canonicalize_name(&strip_noise_words(display));
+    let family = reverse_brand_lookup(&norm);
+    let (markets, provinces, _) = market_tokens_for("us", &family, display);
+    CandidateSide {
+        callsigns: extract_callsigns(&format!("{display} {epg_id}")),
+        tokens: channel_tokens(display).into_iter().collect(),
+        numbers: significant_channel_numbers(&[id_number_text(epg_id).as_str(), display]),
+        zone: detect_zone(display),
+        timeshift: detect_timeshift(&format!("{display} {epg_id}")),
+        brand_key: brand_key(display),
+        hbo_raw: extract_hbo_variant(&format!("{display} {}", id_number_text(epg_id))),
+        markets,
+        provinces,
+        display_lower: display.to_lowercase(),
+        family,
+    }
+}
+
 /// Everything the scorer needs to know about the playlist channel,
 /// computed once per channel (Python computes the same bundle inside
 /// `get_matching_channel_ids`).
@@ -1231,11 +1271,21 @@ impl PlaylistSide {
     /// region-hint penalty and the wrong-region penalty applied.
     #[must_use]
     pub fn exact_name_score(&self, base: i32, epg_id: &str, display: &str, group_tag: &str) -> i32 {
-        let candidate_numbers =
-            significant_channel_numbers(&[id_number_text(epg_id).as_str(), display]);
+        self.exact_name_score_with(base, group_tag, &prepare_candidate(epg_id, display))
+    }
+
+    /// `exact_name_score` against a prepared candidate.
+    #[must_use]
+    pub fn exact_name_score_with(
+        &self,
+        base: i32,
+        group_tag: &str,
+        candidate: &CandidateSide,
+    ) -> i32 {
+        let candidate_numbers = &candidate.numbers;
         let mut score = base;
         if !self.numbers.is_empty() {
-            if !self.numbers.is_disjoint(&candidate_numbers) {
+            if !self.numbers.is_disjoint(candidate_numbers) {
                 score += 12;
             } else if !candidate_numbers.is_empty() {
                 score = 20;
@@ -1259,20 +1309,23 @@ impl PlaylistSide {
     /// overlap, no shared token, and no US market overlap).
     #[must_use]
     pub fn score_candidate(&self, epg_id: &str, display: &str, group_tag: &str) -> Option<i32> {
-        let epg_norm = canonicalize_name(&strip_noise_words(display));
-        let epg_family = reverse_brand_lookup(&epg_norm);
-        let epg_callsigns = extract_callsigns(&format!("{display} {epg_id}"));
-        let epg_tokens: HashSet<String> = channel_tokens(display).into_iter().collect();
-        let overlap = self.tokens.intersection(&epg_tokens).count();
+        self.score_candidate_with(group_tag, &prepare_candidate(epg_id, display))
+    }
+
+    /// `score_candidate` against a prepared candidate.
+    #[must_use]
+    pub fn score_candidate_with(&self, group_tag: &str, cand: &CandidateSide) -> Option<i32> {
+        let epg_family = &cand.family;
+        let overlap = self.tokens.intersection(&cand.tokens).count();
         let families_align =
-            !self.family.is_empty() && !epg_family.is_empty() && self.family == epg_family;
-        let (cs_delta, _) = callsign_overlap_score(&self.callsigns, &epg_callsigns);
+            !self.family.is_empty() && !epg_family.is_empty() && &self.family == epg_family;
+        let (cs_delta, _) = callsign_overlap_score(&self.callsigns, &cand.callsigns);
         if !(families_align || cs_delta >= 60 || overlap >= 1) {
             if self.region != "us" {
                 return None;
             }
-            let (epg_markets, epg_provinces, _) = market_tokens_for("us", &epg_family, display);
-            if self.markets.is_disjoint(&epg_markets) && self.provinces.is_disjoint(&epg_provinces)
+            if self.markets.is_disjoint(&cand.markets)
+                && self.provinces.is_disjoint(&cand.provinces)
             {
                 return None;
             }
@@ -1280,20 +1333,20 @@ impl PlaylistSide {
         let mut score = cs_delta;
         if families_align {
             score += 40;
-            let epg_brand_key = brand_key(display);
+            let epg_brand_key = &cand.brand_key;
             if !self.brand_key.is_empty()
                 && !epg_brand_key.is_empty()
-                && self.brand_key == epg_brand_key
+                && self.brand_key == *epg_brand_key
             {
                 score += 10;
             }
         }
-        score += self.region_score(group_tag, families_align, &epg_family);
-        score += self.zone_score(display);
-        score += self.timeshift_score(display, epg_id);
-        score += self.numbers_score(epg_id, display);
-        score += self.hbo_score(epg_id, display, group_tag, &epg_family);
-        score += self.sky_score(display);
+        score += self.region_score(group_tag, families_align, epg_family);
+        score += self.zone_score_with(&cand.zone);
+        score += self.timeshift_score_with(cand.timeshift);
+        score += self.numbers_score_with(&cand.numbers);
+        score += self.hbo_score_with(group_tag, epg_family, cand);
+        score += self.sky_score_with(&cand.display_lower);
         score += i32::try_from(overlap).unwrap_or(0).min(5) * 4;
         Some(score)
     }
@@ -1319,9 +1372,7 @@ impl PlaylistSide {
         score
     }
 
-    fn zone_score(&self, display: &str) -> i32 {
-        // Python detects the guide zone from the display name alone.
-        let epg_zone = detect_zone(display);
+    fn zone_score_with(&self, epg_zone: &str) -> i32 {
         if !self.zone.is_empty() && !epg_zone.is_empty() {
             if self.zone == epg_zone {
                 return 8;
@@ -1334,8 +1385,7 @@ impl PlaylistSide {
         0
     }
 
-    fn timeshift_score(&self, display: &str, epg_id: &str) -> i32 {
-        let epg_ts = detect_timeshift(&format!("{display} {epg_id}"));
+    fn timeshift_score_with(&self, epg_ts: i64) -> i32 {
         if self.timeshift == 0 && epg_ts == 0 {
             return 0;
         }
@@ -1355,12 +1405,11 @@ impl PlaylistSide {
         }
     }
 
-    fn numbers_score(&self, epg_id: &str, display: &str) -> i32 {
+    fn numbers_score_with(&self, epg_numbers: &BTreeSet<String>) -> i32 {
         if self.numbers.is_empty() {
             return 0;
         }
-        let epg_numbers = significant_channel_numbers(&[id_number_text(epg_id).as_str(), display]);
-        if !self.numbers.is_disjoint(&epg_numbers) {
+        if !self.numbers.is_disjoint(epg_numbers) {
             16
         } else if !epg_numbers.is_empty() {
             -30
@@ -1369,12 +1418,11 @@ impl PlaylistSide {
         }
     }
 
-    fn hbo_score(&self, epg_id: &str, display: &str, group_tag: &str, epg_family: &str) -> i32 {
+    fn hbo_score_with(&self, group_tag: &str, epg_family: &str, cand: &CandidateSide) -> i32 {
         if self.family != "hbo" || epg_family != "hbo" {
             return 0;
         }
-        let epg_raw = extract_hbo_variant(&format!("{display} {}", id_number_text(epg_id)));
-        let epg_variant = normalize_hbo_variant(group_tag, &epg_raw);
+        let epg_variant = normalize_hbo_variant(group_tag, &cand.hbo_raw);
         if self.hbo_variant.is_empty() && epg_variant.is_empty() {
             return 0;
         }
@@ -1412,8 +1460,7 @@ impl PlaylistSide {
         -12
     }
 
-    fn sky_score(&self, display: &str) -> i32 {
-        let epg_lower = display.to_lowercase();
+    fn sky_score_with(&self, epg_lower: &str) -> i32 {
         let mut score = 0;
         // Python keeps the two mix-ups in one if/elif; both cost 60.
         let sports_clash =

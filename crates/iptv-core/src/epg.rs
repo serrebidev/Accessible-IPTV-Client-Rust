@@ -1500,6 +1500,9 @@ pub struct GuideIndexes {
     /// Guide ids two or more sources define differently (Python's
     /// collision cache over the known ids).
     collisions: HashSet<String>,
+    /// Scoring data per guide channel, prepared once here instead of
+    /// per (playlist, candidate) pair in the matcher.
+    prepared: HashMap<String, crate::guide_match::CandidateSide>,
 }
 
 /// Python `channel_identity.xmltv_id`: the guide's own id, without
@@ -1536,13 +1539,13 @@ pub fn choose_source_collision(channel: &Channel, names: &[(String, String)]) ->
     (matches.len() == 1).then(|| matches[0].clone())
 }
 
-/// Add one id to a name index bucket, keeping guide order, no duplicates.
+/// Add one id to a name index bucket, keeping guide order. Callers
+/// dedupe per channel (the only way one id could repeat in a
+/// bucket); scanning the bucket per push made building the indexes
+/// over a 100k-channel guide quadratic and hung startup for hours.
 fn push_index(index: &mut HashMap<String, Vec<String>>, key: String, id: &str) {
     if !key.is_empty() {
-        let bucket = index.entry(key).or_default();
-        if !bucket.iter().any(|b| b == id) {
-            bucket.push(id.to_string());
-        }
+        index.entry(key).or_default().push(id.to_string());
     }
 }
 
@@ -1573,6 +1576,15 @@ impl GuideIndexes {
             token_index: HashMap::new(),
             source_ids: HashMap::new(),
             collisions: HashSet::new(),
+            prepared: channels
+                .iter()
+                .map(|c| {
+                    (
+                        c.id.clone(),
+                        crate::guide_match::prepare_candidate(&c.id, &c.display_name),
+                    )
+                })
+                .collect(),
         };
         let mut counts: HashMap<String, usize> = HashMap::new();
         for channel in channels {
@@ -1589,32 +1601,37 @@ impl GuideIndexes {
             .filter(|(_, count)| *count > 1)
             .map(|(id, _)| id)
             .collect();
+        // One channel can reach the same bucket twice (its plain and
+        // word-number-spelled names often canonicalize alike, a token
+        // can repeat); dedupe here, per channel, not per bucket scan.
+        let mut seen: HashSet<(u8, String)> = HashSet::new();
         for channel in channels {
+            seen.clear();
             let display = channel.display_name.as_str();
             for token in crate::guide_match::channel_tokens(display) {
-                push_index(&mut indexes.token_index, token, &channel.id);
+                if seen.insert((0, token.clone())) {
+                    push_index(&mut indexes.token_index, token, &channel.id);
+                }
             }
             let spelled = replace_word_numbers(display);
-            push_index(
-                &mut indexes.name_index,
-                canonicalize_name(display),
-                &channel.id,
-            );
-            push_index(
-                &mut indexes.stripped_index,
-                canonicalize_name(&strip_noise_words(display)),
-                &channel.id,
-            );
-            push_index(
-                &mut indexes.name_index,
-                canonicalize_name(&spelled),
-                &channel.id,
-            );
-            push_index(
-                &mut indexes.stripped_index,
-                canonicalize_name(&strip_noise_words(&spelled)),
-                &channel.id,
-            );
+            for (slot, key) in [
+                (1, canonicalize_name(display)),
+                (2, canonicalize_name(&strip_noise_words(display))),
+                (1, canonicalize_name(&spelled)),
+                (2, canonicalize_name(&strip_noise_words(&spelled))),
+            ] {
+                if seen.insert((slot, key.clone())) {
+                    push_index(
+                        if slot == 1 {
+                            &mut indexes.name_index
+                        } else {
+                            &mut indexes.stripped_index
+                        },
+                        key,
+                        &channel.id,
+                    );
+                }
+            }
         }
         indexes
     }
@@ -1828,10 +1845,16 @@ pub fn match_guide_channel<S: std::hash::BuildHasher>(
     for id in &pool {
         let display = indexes.display_names.get(id).map_or("", String::as_str);
         let group_tag = indexes.group_tags.get(id).map_or("", String::as_str);
-        let fuzzy = side.score_candidate(id, display, group_tag);
-        let exact = exact_base
-            .get(id)
-            .map(|base| side.exact_name_score(*base, id, display, group_tag));
+        let fuzzy = indexes.prepared.get(id).map_or_else(
+            || side.score_candidate(id, display, group_tag),
+            |cand| side.score_candidate_with(group_tag, cand),
+        );
+        let exact = exact_base.get(id).map(|base| {
+            indexes.prepared.get(id).map_or_else(
+                || side.exact_name_score(*base, id, display, group_tag),
+                |cand| side.exact_name_score_with(*base, group_tag, cand),
+            )
+        });
         let (score, tiebreak) = match (exact, fuzzy) {
             (Some(exact_score), Some(fuzzy_score)) if fuzzy_score > exact_score => (fuzzy_score, 4),
             (Some(exact_score), _) => (
@@ -2099,6 +2122,12 @@ pub struct SuffixResult {
     pub guide_generation: u64,
     pub playlist_ptr: usize,
     pub suffixes: Option<std::collections::HashMap<usize, String>>,
+    /// The playlist-wide guide matches this build computed (or
+    /// reused), for the UI's per-row highlight: arrowing through
+    /// Channels must not re-run the scored matcher per row when
+    /// the background build already matched every channel.
+    /// `None` exactly when `suffixes` is `None`.
+    pub matches: Option<std::sync::Arc<GuideMatchCache>>,
 }
 
 /// Off-UI-thread builder for the channel rows' now/next
@@ -2442,22 +2471,23 @@ impl SuffixWorker {
 struct SuffixWorkerState {
     store: Option<(std::path::PathBuf, crate::epgstore::EpgStore)>,
     indexes: Option<(u64, std::sync::Arc<GuideIndexes>)>,
-    matches: Option<(usize, u64, GuideMatchCache)>,
+    matches: Option<(usize, u64, std::sync::Arc<GuideMatchCache>)>,
 }
 
 impl SuffixWorkerState {
     fn run(&mut self, job: &SuffixJob) -> SuffixResult {
         let playlist_ptr = std::sync::Arc::as_ptr(&job.model) as usize;
-        let result = |suffixes| SuffixResult {
+        let result = |suffixes, matches| SuffixResult {
             generation: job.generation,
             guide_generation: job.guide_generation,
             playlist_ptr,
             suffixes,
+            matches,
         };
         if !matches!(self.store.as_ref(), Some((path, _)) if *path == job.store_path) {
             match crate::epgstore::EpgStore::open(&job.store_path) {
                 Ok(store) => self.store = Some((job.store_path.clone(), store)),
-                Err(_) => return result(None),
+                Err(_) => return result(None, None),
             }
             self.indexes = None;
             self.matches = None;
@@ -2471,7 +2501,7 @@ impl SuffixWorkerState {
             }
         } else if !matches!(self.indexes.as_ref(), Some((gen, _)) if *gen == job.guide_generation) {
             let Ok(channels) = store.channels() else {
-                return result(None);
+                return result(None, None);
             };
             self.indexes = Some((
                 job.guide_generation,
@@ -2484,7 +2514,7 @@ impl SuffixWorkerState {
                 .into_iter()
                 .map(|(channel, entry)| (channel.id, entry))
                 .collect(),
-            Err(_) => return result(None),
+            Err(_) => return result(None, None),
         };
         if !matches!(self.matches.as_ref(), Some((ptr, gen, _)) if *ptr == playlist_ptr && *gen == job.guide_generation)
         {
@@ -2492,11 +2522,15 @@ impl SuffixWorkerState {
             self.matches = Some((
                 playlist_ptr,
                 job.guide_generation,
-                GuideMatchCache::build(job.model.channels(), indexes),
+                std::sync::Arc::new(GuideMatchCache::build(job.model.channels(), indexes)),
             ));
         }
-        let cache = &self.matches.as_ref().expect("match cache just ensured").2;
-        result(Some(row_guide_from_matches(cache.matches(), &bulk).0))
+        let cache =
+            std::sync::Arc::clone(&self.matches.as_ref().expect("match cache just ensured").2);
+        result(
+            Some(row_guide_from_matches(cache.matches(), &bulk).0),
+            Some(cache),
+        )
     }
 }
 
@@ -3421,6 +3455,36 @@ mod tests {
     }
 
     #[test]
+    fn index_buckets_hold_each_channel_once() {
+        // One channel reaches the same bucket through its plain name,
+        // its word-number spelling and a repeated token; the bucket
+        // must still list it once (the per-channel dedupe that
+        // replaced the quadratic bucket scan in GuideIndexes::build).
+        let guide = vec![EpgChannel {
+            id: "one.uk".to_string(),
+            display_name: "Channel One One HD".to_string(),
+        }];
+        let indexes = GuideIndexes::build(&guide);
+        for bucket in indexes
+            .name_index
+            .values()
+            .chain(indexes.stripped_index.values())
+            .chain(indexes.token_index.values())
+        {
+            let mut ids: Vec<&String> = bucket.iter().collect();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), bucket.len(), "duplicate id in bucket {bucket:?}");
+        }
+        let hit = match_guide_channel(
+            &channel("Channel One", "", ""),
+            &indexes,
+            None::<&HashSet<String>>,
+        );
+        assert_eq!(hit.as_deref(), Some("one.uk"));
+    }
+
+    #[test]
     fn regional_name_matches_via_scored_tokens() {
         // Audit N11: a bare regional name ("Granada") has no exact
         // bucket; Python finds "ITV Granada" through its token rows.
@@ -3851,6 +3915,11 @@ mod tests {
         assert_eq!(result.generation, 7);
         assert_eq!(result.guide_generation, 3);
         assert_eq!(result.playlist_ptr, std::sync::Arc::as_ptr(&model) as usize);
+        // The matches ride along for the UI highlight: row 0's
+        // guide id comes from the cache, row 1 has none.
+        let matches = result.matches.expect("matches ride with suffixes");
+        assert_eq!(matches.get(0), Some("bbc2.uk"));
+        assert_eq!(matches.get(1), None);
         let suffixes = result.suffixes.expect("store read must succeed");
         assert!(suffixes[&0].contains("News Hour"), "{suffixes:?}");
         assert!(suffixes[&0].contains("Next: Quiz"), "{suffixes:?}");
