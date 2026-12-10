@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.60
+
+- Fixes the macOS release build: the guide import lock's recycled-process check read `/proc`, which macOS does not have, so a stale lock whose pid had been reused was never reclaimed there and the release gate failed its test. The check now reads the process's elapsed time from `ps` off Linux, the same way it already worked on Windows and Linux. Nothing else changes from 0.4.59, which was never published.
+
 ## 0.4.59
 
 Search, category and arrow-key lag on large playlists is fixed. Searching used to freeze the window after the results arrived, because refreshing the Categories tree rescanned the whole catalogue once per category just to print each branch's channel count; with hundreds of categories over hundreds of thousands of channels that took seconds on the window thread, on every search. Arrowing through Categories paid a similar walk of the whole tree per step, and arrowing through Channels re-ran the guide matcher for every row. The category list, its counts and each category's rows now come from the background navigation index (with the counts and favorite rows cached per playlist until it is ready), a tree selection resolves through a map recorded when the tree was built, and the highlighted channel's guide comes from the matches the background guide refresh already computed. Measured on a 200,000-channel, 605-category test list: the counts refresh went from 7.2 seconds to under a millisecond once warm, and switching categories went from about 11 ms to microseconds. Guide matching also got faster underneath: candidates are prepared once per guide channel instead of per pair, guide index building no longer scans buckets as it grows, a guide database in the Python client's shape converts on open, and an import lock left by a reused process id is reclaimed instead of blocking.
