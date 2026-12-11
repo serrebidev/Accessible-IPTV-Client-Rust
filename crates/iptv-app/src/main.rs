@@ -21073,6 +21073,29 @@ fn open_account_form(
 /// Refresh the EPG manager's list from its working state: friendly
 /// name when one is stored, else the URL in full or the file name,
 /// matching the playlist manager's plain-source labels.
+/// The row label form of a source address: any credentials in
+/// the authority (`http://user:password@host/…`) are masked, so
+/// reading the list aloud never speaks a password. The stored
+/// source itself is untouched.
+fn mask_url_credentials(url: &str) -> String {
+    let Some(scheme_end) = url.find("://") else {
+        return url.to_string();
+    };
+    let authority_start = scheme_end + 3;
+    let authority_end = url[authority_start..]
+        .find('/')
+        .map_or(url.len(), |slash| authority_start + slash);
+    let Some(at) = url[authority_start..authority_end].rfind('@') else {
+        return url.to_string();
+    };
+    let at = authority_start + at;
+    let mut masked = String::with_capacity(url.len());
+    masked.push_str(&url[..authority_start]);
+    masked.push_str("***@");
+    masked.push_str(&url[at + 1..]);
+    masked
+}
+
 fn epg_manager_refresh(list: ListBox, urls: &[String], names: &BTreeMap<String, String>) {
     let labels: Vec<String> = urls
         .iter()
@@ -21083,7 +21106,9 @@ fn epg_manager_refresh(list: ListBox, urls: &[String], names: &BTreeMap<String, 
                 .map(|name| name.trim().to_string());
             match friendly {
                 Some(name) => name,
-                None if url.starts_with("http://") || url.starts_with("https://") => url.clone(),
+                None if url.starts_with("http://") || url.starts_with("https://") => {
+                    mask_url_credentials(url)
+                }
                 None => scope_display_name(url),
             }
         })
@@ -32235,7 +32260,29 @@ fn suffix_result_matches(
 
 #[cfg(test)]
 mod tests {
-    use super::{update_handoff_decision, UpdateHandoff};
+    use super::{mask_url_credentials, update_handoff_decision, UpdateHandoff};
+
+    #[test]
+    fn source_url_credentials_are_masked_for_display() {
+        assert_eq!(
+            mask_url_credentials("http://user:secret@example.com/epg.xml.gz"),
+            "http://***@example.com/epg.xml.gz"
+        );
+        assert_eq!(
+            mask_url_credentials("https://user@example.com/epg.xml"),
+            "https://***@example.com/epg.xml"
+        );
+        assert_eq!(
+            mask_url_credentials("http://example.com/epg.xml"),
+            "http://example.com/epg.xml"
+        );
+        // An @ in the path is not credentials.
+        assert_eq!(
+            mask_url_credentials("http://example.com/a@b/epg.xml"),
+            "http://example.com/a@b/epg.xml"
+        );
+        assert_eq!(mask_url_credentials("/local/epg.xml"), "/local/epg.xml");
+    }
 
     #[test]
     fn update_handoff_defers_while_work_is_active() {
