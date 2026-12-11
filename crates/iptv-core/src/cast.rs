@@ -3664,16 +3664,22 @@ mod tests {
                     }
                 }
                 let text = String::from_utf8_lossy(&request).into_owned();
+                if text.is_empty() {
+                    // A connection that closed before sending
+                    // anything; not a call, and counting it
+                    // would end the loop before the real ones.
+                    continue;
+                }
                 seen.lock().expect("lock").push(text.clone());
                 if text.contains("ZoneGroupTopology") {
                     let _ = stream.write_all(
-                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
                 } else {
                     let body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"></s:Envelope>";
                     let _ = stream.write_all(
                         format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{}",
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                             body.len(),
                             body
                         )
