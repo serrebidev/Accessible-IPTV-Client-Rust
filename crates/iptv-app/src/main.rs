@@ -21087,10 +21087,15 @@ fn open_account_form(
 /// name when one is stored, else the URL in full or the file name,
 /// matching the playlist manager's plain-source labels.
 /// The row label form of a source address: any credentials in
-/// the authority (`http://user:password@host/…`) are masked, so
+/// the authority (`http://user:password@host/…`) or in query
+/// parameters (`…?username=u&password=p`) are masked, so
 /// reading the list aloud never speaks a password. The stored
 /// source itself is untouched.
 fn mask_url_credentials(url: &str) -> String {
+    mask_query_credentials(&mask_authority_credentials(url))
+}
+
+fn mask_authority_credentials(url: &str) -> String {
     let Some(scheme_end) = url.find("://") else {
         return url.to_string();
     };
@@ -21107,6 +21112,40 @@ fn mask_url_credentials(url: &str) -> String {
     masked.push_str("***@");
     masked.push_str(&url[at + 1..]);
     masked
+}
+
+/// Scrub the values of credential-shaped query parameters
+/// (`password=…`, `api_key=…`, and kin), keeping parameter
+/// names and every other parameter intact for display.
+fn mask_query_credentials(url: &str) -> String {
+    let Some(query_start) = url.find('?') else {
+        return url.to_string();
+    };
+    let (head, query) = url.split_at(query_start + 1);
+    let mut masked = String::with_capacity(url.len());
+    masked.push_str(head);
+    for (index, param) in query.split('&').enumerate() {
+        if index > 0 {
+            masked.push('&');
+        }
+        match param.split_once('=') {
+            Some((key, _value)) if is_credential_param(key) => {
+                masked.push_str(key);
+                masked.push_str("=***");
+            }
+            _ => masked.push_str(param),
+        }
+    }
+    masked
+}
+
+fn is_credential_param(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key.contains("password")
+        || matches!(
+            key.as_str(),
+            "passwd" | "pwd" | "pass" | "api_key" | "apikey" | "token" | "access_token"
+        )
 }
 
 fn epg_manager_refresh(list: ListBox, urls: &[String], names: &BTreeMap<String, String>) {
@@ -32295,6 +32334,18 @@ mod tests {
             "http://example.com/a@b/epg.xml"
         );
         assert_eq!(mask_url_credentials("/local/epg.xml"), "/local/epg.xml");
+        // Query-string credentials (the Dispatcharr shape) are
+        // masked too; the username stays readable.
+        assert_eq!(
+            mask_url_credentials(
+                "https://tv.example.com/xmltv.php?username=androidtv&password=s3cret&x=1"
+            ),
+            "https://tv.example.com/xmltv.php?username=androidtv&password=***&x=1"
+        );
+        assert_eq!(
+            mask_url_credentials("http://user:secret@example.com/epg.xml?api_key=abc"),
+            "http://***@example.com/epg.xml?api_key=***"
+        );
     }
 
     #[test]
