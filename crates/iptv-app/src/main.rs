@@ -31251,6 +31251,20 @@ where
 {
     let wiring = clone_wiring(wiring);
     control.bind_internal(EventType::KEY_DOWN, move |event| {
+        // GTK forwards arrow keys out of an empty Channels
+        // list to the next control (the description edit);
+        // swallow navigation keys at zero rows so focus stays
+        // in the list (Linda NVDA test). Ctrl/Alt chords (the
+        // volume hotkeys) still dispatch below.
+        if controls.list.get_item_count() == 0
+            && controls.list.has_focus()
+            && !event.control_down()
+            && !event.alt_down()
+            && matches!(event.get_key_code(), Some(315 | 317 | 366 | 367))
+        {
+            event.skip(false);
+            return;
+        }
         // A matched hotkey is consumed: skipping it would let the
         // focused control ALSO process the key, so Ctrl+Up/Down
         // moved the list/tree selection while changing volume.
