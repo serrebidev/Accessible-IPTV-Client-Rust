@@ -12013,6 +12013,7 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
         .with_size(Size::new(640, 480))
         .build();
     frame.set_accessibility_label(&tr("Channel EPG"));
+    bind_escape_hide(frame);
     let panel = Panel::builder(&frame).build();
     let list = ListBox::builder(&panel).build();
     list.set_accessibility_label(&tr("Programmes"));
