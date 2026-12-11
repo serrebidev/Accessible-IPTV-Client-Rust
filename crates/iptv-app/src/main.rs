@@ -3649,7 +3649,12 @@ fn drain_epg_reads(wiring: &Wiring) {
                 let total = base + i64::try_from(rows.len()).unwrap_or(0);
                 drop(current);
                 *wiring.epg_rows.borrow_mut() = rows;
-                list.set_item_count(total);
+                // Re-setting the same count still drops GTK
+                // list focus at zero rows, undoing the empty-
+                // result focus restore in publish_results.
+                if total != i64::from(list.get_item_count()) {
+                    list.set_item_count(total);
+                }
                 if total > base {
                     list.refresh_items(base, total - 1);
                 }
