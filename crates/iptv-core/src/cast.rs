@@ -3634,59 +3634,71 @@ mod tests {
             listener.set_nonblocking(true).expect("nonblocking");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
             let mut answered = 0;
-            while answered < 3 && std::time::Instant::now() < deadline {
+            // The client pools keep-alive connections, so one
+            // connection carries several requests. Answer each
+            // request on its connection until the client closes
+            // it or all three expected calls have been answered;
+            // counting connections instead (or closing after
+            // one answer) races the pool and aborts in-flight
+            // requests under load.
+            'outer: while answered < 3 && std::time::Instant::now() < deadline {
                 let Ok((mut stream, _)) = listener.accept() else {
                     std::thread::sleep(std::time::Duration::from_millis(20));
                     continue;
                 };
-                let mut request = Vec::new();
-                let mut chunk = [0_u8; 4096];
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 loop {
-                    match stream.read(&mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => {
-                            request.extend_from_slice(&chunk[..n]);
-                            let text = String::from_utf8_lossy(&request);
-                            if let Some(split) = text.find("\r\n\r\n") {
-                                let length: usize = text[..split]
-                                    .lines()
-                                    .find_map(|line| {
-                                        line.to_lowercase()
-                                            .strip_prefix("content-length:")
-                                            .and_then(|v| v.trim().parse().ok())
-                                    })
-                                    .unwrap_or(0);
-                                if text.len() >= split + 4 + length {
-                                    break;
+                    let mut request = Vec::new();
+                    let mut chunk = [0_u8; 4096];
+                    loop {
+                        match stream.read(&mut chunk) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                request.extend_from_slice(&chunk[..n]);
+                                let text = String::from_utf8_lossy(&request);
+                                if let Some(split) = text.find("\r\n\r\n") {
+                                    let length: usize = text[..split]
+                                        .lines()
+                                        .find_map(|line| {
+                                            line.to_lowercase()
+                                                .strip_prefix("content-length:")
+                                                .and_then(|v| v.trim().parse().ok())
+                                        })
+                                        .unwrap_or(0);
+                                    if text.len() >= split + 4 + length {
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
+                    let text = String::from_utf8_lossy(&request).into_owned();
+                    if text.is_empty() {
+                        // A connection that closed (or idled out)
+                        // before sending anything; not a call.
+                        break;
+                    }
+                    seen.lock().expect("lock").push(text.clone());
+                    if text.contains("ZoneGroupTopology") {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
+                        );
+                    } else {
+                        let body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"></s:Envelope>";
+                        let _ = stream.write_all(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                            .as_bytes(),
+                        );
+                    }
+                    answered += 1;
+                    if answered >= 3 {
+                        break 'outer;
+                    }
                 }
-                let text = String::from_utf8_lossy(&request).into_owned();
-                if text.is_empty() {
-                    // A connection that closed before sending
-                    // anything; not a call, and counting it
-                    // would end the loop before the real ones.
-                    continue;
-                }
-                seen.lock().expect("lock").push(text.clone());
-                if text.contains("ZoneGroupTopology") {
-                    let _ = stream.write_all(
-                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    );
-                } else {
-                    let body = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"></s:Envelope>";
-                    let _ = stream.write_all(
-                        format!(
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                            body.len(),
-                            body
-                        )
-                        .as_bytes(),
-                    );
-                }
-                answered += 1;
             }
         });
         let device = CastDevice {
