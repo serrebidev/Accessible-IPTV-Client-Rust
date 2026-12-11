@@ -6758,10 +6758,21 @@ fn vod_accounts(persist: &Persist) -> Vec<ProviderAccount> {
     accounts
 }
 
+/// Re-check the View menu's Live radio (index 2): leaving the
+/// VOD window returns to the Live view, so the checked item
+/// must follow. wx radio semantics uncheck VOD in passing.
+fn sync_live_view_radio(main_frame: Frame) {
+    if let Some(bar) = main_frame.get_menu_bar() {
+        if let Some(view_menu) = bar.get_menu(2) {
+            view_menu.check_item(VIEW_LIVE, true);
+        }
+    }
+}
+
 /// Open (or raise) the VOD window and rebuild its catalogue
 /// (shared by the button and the View menu).
-fn open_vod_window(wiring: &Wiring, status: Status) {
-    let ui = ensure_vod_ui(wiring);
+fn open_vod_window(wiring: &Wiring, frame: Frame, status: Status) {
+    let ui = ensure_vod_ui(wiring, frame);
     ui.frame.show(true);
     ui.frame.raise();
     let accounts = vod_accounts(&wiring.persist);
@@ -6810,7 +6821,9 @@ fn build_vod_window() -> (
         .with_size(Size::new(720, 520))
         .build();
     frame.set_accessibility_label(&tr("Video on Demand"));
-    bind_escape_hide(frame);
+    // No bind_escape_hide here: ensure_vod_ui binds its own
+    // Escape handler so hiding the window also syncs the View
+    // menu's Live radio.
     let panel = Panel::builder(&frame).build();
     // Spec 0006: the search applies only on Enter; editing the
     // field alone changes nothing.
@@ -6864,7 +6877,7 @@ fn build_vod_window() -> (
 
 /// Build the VOD window once and keep it (closing hides it).
 #[allow(clippy::too_many_lines)]
-fn ensure_vod_ui(wiring: &Wiring) -> VodUi {
+fn ensure_vod_ui(wiring: &Wiring, main_frame: Frame) -> VodUi {
     let slot = &wiring.vod_ui;
     if let Some(ui) = slot.borrow().as_ref() {
         return ui.clone();
@@ -7073,14 +7086,29 @@ fn ensure_vod_ui(wiring: &Wiring) -> VodUi {
         });
     }
     // Closing the VOD window hides it; the window is reused.
+    // Hiding (Escape, close) also returns to the Live view, so
+    // the View menu's checked radio follows it back.
     {
         let frame_hide = frame;
         let worker = Rc::clone(worker);
+        let main_frame_close = main_frame;
         frame.on_close(move |event| {
             // B18: a late reply must not reopen obsolete navigation.
             worker.invalidate();
+            sync_live_view_radio(main_frame_close);
             frame_hide.hide();
             event.skip(false);
+        });
+        let main_frame_escape = main_frame;
+        let frame_escape = frame_hide;
+        frame.bind_internal(EventType::CHAR_HOOK, move |event| {
+            if event.get_key_code() == Some(27) {
+                sync_live_view_radio(main_frame_escape);
+                frame_escape.hide();
+                event.skip(false);
+            } else {
+                event.skip(true);
+            }
         });
     }
     *slot.borrow_mut() = Some(ui.clone());
@@ -9745,7 +9773,7 @@ fn bind_menu_actions(frame: Frame, wiring: &Wiring, controls: Controls) {
                 prepare_channel_volume(&wiring.player, persist, channel.as_ref());
             }
             VIEW_LIVE => status.set_label("Live TV and catch-up view."),
-            VIEW_VOD => open_vod_window(&wiring, status),
+            VIEW_VOD => open_vod_window(&wiring, frame, status),
             FAVORITE => toggle_selected_favorite(&wiring, list, status),
             GO_TO_FAVORITES => go_to_favorites(frame, &wiring, category_box, status),
             PREVIOUS_CHANNEL => {
