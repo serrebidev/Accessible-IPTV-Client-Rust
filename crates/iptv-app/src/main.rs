@@ -10653,7 +10653,7 @@ fn menu_go_to_channel_number(wiring: &Wiring, frame: Frame, list: ListCtrl, stat
     } else {
         matches.first().map(|(row, _)| *row)
     };
-    let (row, index, number) = {
+    let (row, index, _number) = {
         let model = wiring.model.borrow();
         let row_count = model.len();
         let own_number = |channel: &Channel| -> String {
@@ -10703,11 +10703,16 @@ fn menu_go_to_channel_number(wiring: &Wiring, frame: Frame, list: ListCtrl, stat
     );
     list.ensure_visible(row_i64);
     list.set_focus();
+    // Python's Go to Channel Number plays the channel
+    // (`_play_live_channel`), it does not merely select it.
     if let Some(channel) = wiring.browser.borrow().channel(index) {
-        status.set_label(&trf(
-            "Channel {number}: {name}",
-            &[("number", &number), ("name", &channel.name)],
-        ));
+        play_channel(
+            &wiring.player,
+            &wiring.persist,
+            &wiring.media_probe,
+            &channel,
+            status,
+        );
     }
 }
 
@@ -12547,7 +12552,20 @@ fn play_channel_inner(
         player_choice(&media_player, &custom_path)
     };
     match choice {
-        PlayerChoice::BuiltIn => play_builtin(player, persist, channel, request, status),
+        PlayerChoice::BuiltIn => {
+            // Python records history when the launch returns
+            // (`_remember_played_channel` after `frame.play`),
+            // not when the engine later confirms Playing; the
+            // Playing-confirmation pass stays as a deduped
+            // backstop. Recording only on confirmation left
+            // Previous Channel empty whenever confirmation
+            // never arrived (Linda playback).
+            let live = request.live;
+            play_builtin(player, persist, channel, request, status);
+            if live {
+                record_recent(persist, channel);
+            }
+        }
         PlayerChoice::Named(name) => {
             let candidates = candidate_executables(&name, cfg!(windows), cfg!(target_os = "macos"));
             let exe = if cfg!(windows) || cfg!(target_os = "macos") {
@@ -12584,10 +12602,11 @@ fn play_channel_inner(
 }
 
 /// Record one live channel in the persisted recent-channels
-/// MRU (P17). Python records only live kind, and only on a
-/// confirmed start: the built-in route records when the
-/// engine confirms Playing (see the poll loops), the external
-/// route when the launch is accepted and spawned.
+/// MRU (P17). Python records only live kind, at launch: the
+/// built-in route right after the play call returns, the
+/// external route when the launch is accepted and spawned.
+/// A Playing-confirmation pass (see the poll loops) is kept
+/// as a deduped backstop.
 fn record_recent(persist: &Persist, channel: &Channel) {
     // Python `_remember_played_channel`: the entry is stored
     // under its history key, so the same channel name from
