@@ -13229,7 +13229,7 @@ fn play_builtin(
     {
         win.frame.show(true);
     }
-    player_status(status, persist, &state.session.announcement(), 3);
+    player_status(status, persist, &state.session.announcement(), 2);
     if !state.vlc_active {
         if let Some(error) = &state.vlc_error {
             status.set_label(&trf(
@@ -15044,7 +15044,7 @@ fn toggle_pause_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, stat
             _ => {}
         }
     }
-    player_status(status, persist, &state.session.announcement(), 3);
+    player_status(status, persist, &state.session.announcement(), 2);
     drop(state);
     buffer_resume_check(player, persist, status);
 }
@@ -17015,7 +17015,14 @@ fn poll_vlc_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, status: 
                     // Playing is reported only on the engine's own
                     // confirmation, never at load time.
                     state.session.on_event(EngineEvent::Started, now_ms());
-                    player_status(status, persist, &state.session.announcement(), 3);
+                    // The title follows the state: it was set to
+                    // the Opening announcement at load and must
+                    // not stay there once playback confirms.
+                    if let Some(win) = &state.window {
+                        win.frame
+                            .set_title(&format!("{} — Player", state.session.announcement()));
+                    }
+                    player_status(status, persist, &state.session.announcement(), 2);
                     confirm_history = true;
                 }
                 queue_confirm_started(&state);
@@ -17075,7 +17082,7 @@ fn poll_vlc_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, status: 
                     drop(state);
                     store_session_action(player, persist, status, action);
                     let state = player.borrow();
-                    player_status(status, persist, &state.session.announcement(), 3);
+                    player_status(status, persist, &state.session.announcement(), 2);
                     return;
                 }
                 // Track publication is retried (P07): the
@@ -17103,7 +17110,7 @@ fn poll_vlc_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, status: 
                 drop(state);
                 store_session_action(player, persist, status, action);
                 let state = player.borrow();
-                player_status(status, persist, &state.session.announcement(), 3);
+                player_status(status, persist, &state.session.announcement(), 2);
                 return;
             }
             iptv_vlc::VlcState::Ended | iptv_vlc::VlcState::Error => {
@@ -17151,7 +17158,7 @@ fn poll_vlc_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, status: 
                     drop(state);
                     store_session_action(player, persist, status, action);
                     let state = player.borrow();
-                    player_status(status, persist, &state.session.announcement(), 3);
+                    player_status(status, persist, &state.session.announcement(), 2);
                     return;
                 }
                 let (position, length) = (engine.time(), engine.length());
@@ -17166,7 +17173,7 @@ fn poll_vlc_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, status: 
                 drop(state);
                 store_session_action(player, persist, status, action);
                 let state = player.borrow();
-                player_status(status, persist, &state.session.announcement(), 3);
+                player_status(status, persist, &state.session.announcement(), 2);
                 return;
             }
             _ => {}
@@ -17266,7 +17273,13 @@ fn poll_fallback_state(player: &Rc<RefCell<PlayerState>>, persist: &Persist, sta
     }
     if matches!(act, Act::Started | Act::Settled) {
         let state = player.borrow();
-        player_status(status, persist, &state.session.announcement(), 3);
+        if matches!(act, Act::Started) {
+            if let Some(win) = &state.window {
+                win.frame
+                    .set_title(&format!("{} — Player", state.session.announcement()));
+            }
+        }
+        player_status(status, persist, &state.session.announcement(), 2);
     }
 }
 
