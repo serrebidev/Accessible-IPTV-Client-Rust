@@ -647,11 +647,6 @@ struct Wiring {
     /// The favorite count the category tree currently displays
     /// (B20: a count change alone must rebuild the Favorites label).
     category_fav_count: Rc<std::cell::Cell<usize>>,
-    /// True while the Channels list holds keyboard focus, so
-    /// an empty-result publish can put focus back on the list
-    /// instead of stranding it (GTK drops focus when the item
-    /// count shrinks to zero; found driving NVDA on Linda).
-    channels_focused: Rc<std::cell::Cell<bool>>,
     timer: Rc<Timer<Frame>>,
     model: Rc<RefCell<SearchResults>>,
     persist: Persist,
@@ -1591,7 +1586,6 @@ fn bind_browser(
         browser: Rc::new(RefCell::new(browser_worker)),
         categories: Rc::new(RefCell::new(CategoryTreeState::default())),
         category_fav_count: Rc::new(std::cell::Cell::new(0)),
-        channels_focused: Rc::new(std::cell::Cell::new(false)),
         timer: Rc::new(Timer::new(&frame)),
         model,
         persist: Persist {
@@ -1729,24 +1723,6 @@ fn bind_browser(
             }))
         },
     });
-    // Track Channels-list focus so an empty publish can
-    // restore it after GTK drops it at a zero item count.
-    {
-        let focused = Rc::clone(&wiring.channels_focused);
-        controls
-            .list
-            .bind_internal(EventType::SET_FOCUS, move |event| {
-                focused.set(true);
-                event.skip(true);
-            });
-        let focused = Rc::clone(&wiring.channels_focused);
-        controls
-            .list
-            .bind_internal(EventType::KILL_FOCUS, move |event| {
-                focused.set(false);
-                event.skip(true);
-            });
-    }
     *wiring.reminders.borrow_mut() = wiring.persist.reminders();
     init_speech(&wiring.player, &wiring.persist, controls.status);
     preload_vlc_engine(&wiring.player, &wiring.persist);
@@ -2373,13 +2349,12 @@ fn bind_completion(frame: Frame, wiring: &Wiring, controls: Controls) {
                 let query = results.query().to_owned();
                 let matches = results.len();
                 let in_all = matches!(results.category(), Category::All);
-                publish_results(
-                    list,
-                    status,
-                    &completed.model,
-                    results,
-                    completed.channels_focused.get(),
-                );
+                // Read focus live, before the publish: GTK
+                // ListCtrl focus events don't reach a binding
+                // on the control (composite widget), and the
+                // publish itself drops focus at zero rows.
+                let list_had_focus = list.has_focus();
+                publish_results(list, status, &completed.model, results, list_had_focus);
                 append_epg_rows(&completed, list, &query, matches, in_all);
                 sync_category_control(
                     category,
@@ -7813,7 +7788,6 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         browser: Rc::clone(&wiring.browser),
         categories: Rc::clone(&wiring.categories),
         category_fav_count: Rc::clone(&wiring.category_fav_count),
-        channels_focused: Rc::clone(&wiring.channels_focused),
         timer: Rc::clone(&wiring.timer),
         model: Rc::clone(&wiring.model),
         player: Rc::clone(&wiring.player),
