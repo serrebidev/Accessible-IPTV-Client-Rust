@@ -1279,12 +1279,6 @@ mod tests {
             std::env::temp_dir().join(format!("iptv-recording-success-{}", std::process::id()));
         let output = dir.join("success.ts");
         let command = test_process_command(0);
-        // Under full-suite process pressure on Windows, the
-        // trivial child intermittently exits 255 instead of 0
-        // (process creation itself is what is flaky, not the
-        // engine). One fresh attempt distinguishes that from a
-        // real engine misreport: a genuine engine bug fails
-        // every attempt the same way.
         let mut engine = RecordingEngine::new();
         engine
             .start(
@@ -1294,20 +1288,8 @@ mod tests {
                 RecordingStartMeta::default(),
             )
             .expect("start");
-        let mut finished = wait_for_finished(&mut engine);
-        if !finished[0].success && finished[0].exit_code == 255 {
-            let mut retry = RecordingEngine::new();
-            retry
-                .start(
-                    "channel",
-                    &command,
-                    output.clone(),
-                    RecordingStartMeta::default(),
-                )
-                .expect("retry start");
-            finished = wait_for_finished(&mut retry);
-            engine = retry;
-        }
+
+        let finished = wait_for_finished(&mut engine);
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].key, "channel");
         assert_eq!(finished[0].out_path, output);
@@ -1678,12 +1660,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Child-process stand-in for the engine tests on Windows:
+    /// when the marker variable is set (by `test_process_command`
+    /// in the parent), exit with its code immediately. In a
+    /// normal suite run the variable is unset and this passes
+    /// trivially. `cmd.exe /C exit N` turned out to exit 255
+    /// under full-suite process pressure on some Windows
+    /// machines, with no diagnostic output, which the engine
+    /// then correctly reported as a failed recording.
+    #[test]
+    fn recording_test_child() {
+        if let Ok(code) = std::env::var("IPTV_RECORDING_TEST_CHILD_EXIT") {
+            std::process::exit(code.parse().unwrap_or(0));
+        }
+    }
+
     #[cfg(windows)]
+    #[allow(unsafe_code)]
     fn test_process_command(exit_code: u8) -> Vec<String> {
+        // SAFETY of the shared variable: only the serialized
+        // engine tests (spawn_guard) call this, and the child
+        // snapshots the environment at spawn time.
+        unsafe {
+            std::env::set_var("IPTV_RECORDING_TEST_CHILD_EXIT", exit_code.to_string());
+        }
         vec![
-            "cmd.exe".to_string(),
-            "/C".to_string(),
-            format!("exit {exit_code}"),
+            std::env::current_exe()
+                .expect("test binary path")
+                .to_string_lossy()
+                .into_owned(),
+            "--exact".to_string(),
+            "recording::tests::recording_test_child".to_string(),
+            "--nocapture".to_string(),
         ]
     }
 
