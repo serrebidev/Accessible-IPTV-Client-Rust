@@ -8058,9 +8058,9 @@ pub const FAVOURITE_LISTS: i32 = 5471;
 pub const CHANNEL_NUMBER: i32 = 5128;
 pub const SHOW_DOWNLOADS: i32 = 5129;
 pub const ASSIGN_GUIDE: i32 = 5130;
-pub const SAVED_SEARCHES: i32 = 5132;
+pub const SAVED_SEARCHES: i32 = 5108;
 pub const NOTIFICATION_HISTORY_ID: i32 = 5470;
-pub const GUIDE_BY_TIME: i32 = 5133;
+pub const GUIDE_BY_TIME: i32 = 5109;
 pub const PLAYER_RADIO_BASE: i32 = 5131;
 pub const CUSTOM_PLAYER: i32 = 5163;
 pub const PREFERRED_AUDIO: i32 = 5164;
@@ -8072,7 +8072,7 @@ pub const AUTO_CHECK_UPDATES: i32 = 5198;
 pub const EXPORT_SETTINGS: i32 = 5199;
 pub const IMPORT_SETTINGS: i32 = 5200;
 pub const ANNOUNCE_BASE: i32 = 5165;
-pub const ANNOUNCE_EVENT_BASE: i32 = 5169;
+pub const ANNOUNCE_EVENT_BASE: i32 = 5247;
 pub const SPEAK_SUBTITLES: i32 = 5185;
 pub const READ_CURRENT_SUBTITLE: i32 = 5186;
 pub const KEYBOARD_SHORTCUTS: i32 = 5190;
@@ -8080,7 +8080,7 @@ pub const WHATS_NEW: i32 = 5191;
 pub const OPEN_LOGS: i32 = 5192;
 pub const COPY_DEBUG: i32 = 5193;
 pub const ABOUT: i32 = 5194;
-pub const REPORT_ISSUE: i32 = 5211;
+pub const REPORT_ISSUE: i32 = 5232;
 pub const READ_PREVIOUS_SUBTITLE: i32 = 5187;
 pub const REVIEW_SUBTITLES: i32 = 5188;
 pub const SUBTITLE_CAPABILITIES: i32 = 5189;
@@ -32567,6 +32567,56 @@ mod tests {
         assert!(
             !body.contains("accessibility_description"),
             "no accessible description override on the item tree"
+        );
+    }
+
+    #[test]
+    fn menu_radio_ranges_do_not_swallow_named_items() {
+        // Linda audit regression: SAVED_SEARCHES (5132) and
+        // GUIDE_BY_TIME (5133) sat inside the player-radio range
+        // (5131..5163), so opening those dialogs also rewrote
+        // media_player to VLC/MPC; REPORT_ISSUE (5211) sat inside
+        // the recording-format range and never opened; and the
+        // Subtitles/Guide announce-event ids (5170/5171) sat
+        // inside the language range, so toggling them switched
+        // the app language. Every named id must stay out of the
+        // radio ranges `menu_radio_action` and the recording
+        // format arm claim.
+        let player = PLAYER_RADIO_BASE..PLAYER_RADIO_BASE + 32;
+        let language = LANGUAGE_BASE..LANGUAGE_BASE + 15;
+        let announce = ANNOUNCE_BASE..ANNOUNCE_BASE + 4;
+        let events = ANNOUNCE_EVENT_BASE..ANNOUNCE_EVENT_BASE + 3;
+        let formats = REC_FORMAT_BASE..=REC_FORMAT_BASE + 9;
+        for id in [
+            SAVED_SEARCHES,
+            GUIDE_BY_TIME,
+            REPORT_ISSUE,
+            CUSTOM_PLAYER,
+            PREFERRED_AUDIO,
+            SPEAK_SUBTITLES,
+            KEYBOARD_SHORTCUTS,
+            ABOUT,
+            ASSIGN_GUIDE,
+        ] {
+            assert!(!player.contains(&id), "{id} in player radio range");
+            assert!(!language.contains(&id), "{id} in language range");
+            assert!(!announce.contains(&id), "{id} in announce range");
+            assert!(!events.contains(&id), "{id} in announce-event range");
+            assert!(!formats.contains(&id), "{id} in recording-format range");
+        }
+        // The ranges themselves must not overlap each other.
+        let ranges = [player, language, announce, events];
+        for (i, left) in ranges.iter().enumerate() {
+            for right in &ranges[i + 1..] {
+                assert!(
+                    left.end <= right.start || right.end <= left.start,
+                    "radio ranges overlap: {left:?} {right:?}"
+                );
+            }
+        }
+        assert!(
+            !formats.contains(&REPORT_ISSUE),
+            "Report an issue must reach its own handler"
         );
     }
 }
