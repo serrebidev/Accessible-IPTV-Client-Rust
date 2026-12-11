@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.61
+
+- Fixes found by driving every menu, context menu, dialog and stream with NVDA in a Linux test session. Some Media Player menu choices and the language choices shared numeric ids with other menu items, so opening Guide by Time, Saved Searches or Report an issue could silently switch the media player or the language instead; the colliding ids now sit in their own ranges. A search that matches no channels no longer strands keyboard focus outside the channel list on Linux, where the list lost focus each time its row count went to zero, most visibly when the empty guide search finished after the results. And the Channel EPG window now closes on Escape like every other list window. Built-in playback on Linux in that test session still sat at "Opening…" with its seek position at zero while the stream connection stayed open, even though external VLC played the same channel; that is recorded here as an open problem, not a fix.
+
 ## 0.4.60
 
 - Fixes the macOS release build: the guide import lock's recycled-process check read `/proc`, which macOS does not have, so a stale lock whose pid had been reused was never reclaimed there and the release gate failed its test. The check now reads the process's elapsed time from `ps` off Linux, the same way it already worked on Windows and Linux. Nothing else changes from 0.4.59, which was never published.
