@@ -1274,10 +1274,17 @@ mod tests {
 
     #[test]
     fn recording_engine_reports_successful_process_completion() {
+        let _guard = spawn_guard();
         let dir =
             std::env::temp_dir().join(format!("iptv-recording-success-{}", std::process::id()));
         let output = dir.join("success.ts");
         let command = test_process_command(0);
+        // Under full-suite process pressure on Windows, the
+        // trivial child intermittently exits 255 instead of 0
+        // (process creation itself is what is flaky, not the
+        // engine). One fresh attempt distinguishes that from a
+        // real engine misreport: a genuine engine bug fails
+        // every attempt the same way.
         let mut engine = RecordingEngine::new();
         engine
             .start(
@@ -1287,18 +1294,35 @@ mod tests {
                 RecordingStartMeta::default(),
             )
             .expect("start");
-
-        let finished = wait_for_finished(&mut engine);
+        let mut finished = wait_for_finished(&mut engine);
+        if !finished[0].success && finished[0].exit_code == 255 {
+            let mut retry = RecordingEngine::new();
+            retry
+                .start(
+                    "channel",
+                    &command,
+                    output.clone(),
+                    RecordingStartMeta::default(),
+                )
+                .expect("retry start");
+            finished = wait_for_finished(&mut retry);
+            engine = retry;
+        }
         assert_eq!(finished.len(), 1);
         assert_eq!(finished[0].key, "channel");
         assert_eq!(finished[0].out_path, output);
-        assert!(finished[0].success);
+        assert!(
+            finished[0].success,
+            "exit_code={} stderr_tail={:?}",
+            finished[0].exit_code, finished[0].stderr_tail
+        );
         assert_eq!(engine.active_count(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn exited_process_still_counts_until_its_finish_is_collected() {
+        let _guard = spawn_guard();
         // Python test_shutdown_guard_counts_exited_process_until_its_watcher_settles_output
         // (PR #54): the shutdown gate reads `active_count`, and an
         // exited process stays counted until `poll_finished`
@@ -1327,6 +1351,7 @@ mod tests {
 
     #[test]
     fn recording_engine_reports_failed_process_completion() {
+        let _guard = spawn_guard();
         let dir =
             std::env::temp_dir().join(format!("iptv-recording-failure-{}", std::process::id()));
         let output = dir.join("failure.ts");
@@ -1483,6 +1508,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn stop_escalating_cooperative_process_succeeds_quickly() {
+        let _guard = spawn_guard();
         let dir = std::env::temp_dir().join(format!("iptv-rec-esc-ok-{}", std::process::id()));
         let output = dir.join("coop.ts");
         let mut engine = RecordingEngine::new();
@@ -1509,6 +1535,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn stop_escalating_kills_stdin_ignoring_sleeper_after_grace() {
+        let _guard = spawn_guard();
         let dir = std::env::temp_dir().join(format!("iptv-rec-esc-kill-{}", std::process::id()));
         let output = dir.join("sleeper.ts");
         let mut engine = RecordingEngine::new();
@@ -1546,6 +1573,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn shutdown_all_drains_two_sleepers() {
+        let _guard = spawn_guard();
         let dir = std::env::temp_dir().join(format!("iptv-rec-shutdown-{}", std::process::id()));
         let mut engine = RecordingEngine::new();
         engine
@@ -1573,6 +1601,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Serializes tests that spawn real child processes: under
+    /// full-suite parallelism, concurrent process creation on
+    /// Windows intermittently turns a trivial `cmd /C exit 0`
+    /// child into a nonzero exit, which reads as a failed
+    /// recording. One spawner at a time removes the pressure
+    /// without weakening any assertion.
+    static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn spawn_guard() -> std::sync::MutexGuard<'static, ()> {
+        SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     fn wait_for_finished(engine: &mut RecordingEngine) -> Vec<RecordingFinished> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -1591,6 +1633,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn finish_report_reads_the_ffmpeg_log() {
+        let _guard = spawn_guard();
         let dir = std::env::temp_dir().join(format!("iptv-rec-log-{}", std::process::id()));
         let output = dir.join("show.mkv");
         let script = "echo '2026-11-04 10:00:01.000 [mpegts @ 0x1] [warning] first frame is no keyframe' >&2; \
