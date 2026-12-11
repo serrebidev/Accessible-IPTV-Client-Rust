@@ -12039,7 +12039,7 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
     }
     let reminder_button = Button::builder(&panel).with_label("Set &Reminder").build();
     let schedule_button = Button::builder(&panel)
-        .with_label("Schedule &Recording")
+        .with_label("Schedule Recordin&g")
         .build();
     let close_button = Button::builder(&panel).with_label("&Close").build();
     let status_label = StaticText::builder(&panel).with_label("EPG status").build();
@@ -12118,11 +12118,11 @@ fn open_channel_epg(wiring: &Wiring, frame: Frame, channel: &Channel, _main_stat
             }
         });
     }
-    let all_reminders_button = Button::builder(&panel).with_label("Remin&ders...").build();
+    let all_reminders_button = Button::builder(&panel).with_label("R&eminders...").build();
     let all_scheduled_button = Button::builder(&panel)
-        .with_label("S&cheduled Recordings...")
+        .with_label("Sched&uled Recordings...")
         .build();
-    let catchup_button = Button::builder(&panel).with_label("Cat&ch-up...").build();
+    let catchup_button = Button::builder(&panel).with_label("Catc&h-up...").build();
     let wiring_rem = clone_wiring(wiring);
     all_reminders_button.on_click(move |_| open_reminders_dialog(&wiring_rem, status));
     let wiring_sch = clone_wiring(wiring);
@@ -13577,7 +13577,7 @@ fn ensure_player_window(player: &Rc<RefCell<PlayerState>>, persist: &Persist, st
     // Screen"; the name follows the label after a toggle.
     fullscreen.set_accessibility_label(&tr("Toggle Full Screen"));
     let subs = Button::builder(&controls_panel)
-        .with_label("Load &subtitles…")
+        .with_label("&Load subtitles…")
         .build();
     subs.set_accessibility_label(&tr("Load subtitles"));
     let video_sizer = BoxSizer::builder(Orientation::Vertical).build();
