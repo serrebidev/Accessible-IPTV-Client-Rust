@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.62
+
+- The same fixes as 0.4.61, which was never published: its Windows release gate failed on a flaky Sonos cast test whose loopback server counted empty pooled connections as calls. The test now closes each connection after its response and ignores connections that never sent a request. Nothing else changes from 0.4.61.
+
 ## 0.4.61
 
 - Fixes found by driving every menu, context menu, dialog and stream with NVDA in a Linux test session. Some Media Player menu choices and the language choices shared numeric ids with other menu items, so opening Guide by Time, Saved Searches or Report an issue could silently switch the media player or the language instead; the colliding ids now sit in their own ranges. A search that matches no channels no longer strands keyboard focus outside the channel list on Linux, where the list lost focus each time its row count went to zero, most visibly when the empty guide search finished after the results. And the Channel EPG window now closes on Escape like every other list window. Built-in playback on Linux in that test session still sat at "Opening…" with its seek position at zero while the stream connection stayed open, even though external VLC played the same channel; that is recorded here as an open problem, not a fix.
