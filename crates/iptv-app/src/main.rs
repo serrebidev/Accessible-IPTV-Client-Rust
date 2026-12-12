@@ -133,6 +133,20 @@ fn acquire_instance() -> Option<iptv_core::instance::InstanceGuard> {
     guard
 }
 
+/// The main frame, carried into the macOS Dock-reopen callback.
+/// wxdragon's Frame holds a raw window pointer, so it is not
+/// Send, but the reopen handler is only ever invoked by wx on
+/// the main thread and the slot's mutex serializes access, so
+/// moving the frame handle into that callback is sound.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct ReopenFrame(Frame);
+
+#[cfg(target_os = "macos")]
+// SAFETY: see the type comment; the frame is only touched on
+// the main thread, through the mutex-guarded slot.
+unsafe impl Send for ReopenFrame {}
+
 #[allow(clippy::too_many_lines)] // the whole window wiring lives here
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     SystemOptions::set_option_by_int("msw.no-manifest-check", 1);
@@ -144,17 +158,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // shares a slot that is filled in right after creation
         // and no-ops while empty.
         #[cfg(target_os = "macos")]
-        let reopen_frame: Arc<Mutex<Option<Frame>>> = Arc::new(Mutex::new(None));
+        let reopen_frame: Arc<Mutex<Option<ReopenFrame>>> = Arc::new(Mutex::new(None));
         #[cfg(target_os = "macos")]
         {
             let slot = Arc::clone(&reopen_frame);
             _app.on_reopen_app(move || {
                 if let Ok(guard) = slot.lock() {
                     if let Some(frame) = *guard {
-                        if !frame.is_shown() {
-                            frame.show(true);
+                        if !frame.0.is_shown() {
+                            frame.0.show(true);
                         }
-                        frame.raise();
+                        frame.0.raise();
                     }
                 }
             });
@@ -166,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .build();
         #[cfg(target_os = "macos")]
         if let Ok(mut guard) = reopen_frame.lock() {
-            *guard = Some(frame);
+            *guard = Some(ReopenFrame(frame));
         }
         frame.set_accessibility_label(&tr("Accessible IPTV Client"));
 
