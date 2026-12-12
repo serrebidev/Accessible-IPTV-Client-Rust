@@ -133,55 +133,36 @@ fn acquire_instance() -> Option<iptv_core::instance::InstanceGuard> {
     guard
 }
 
-/// The main frame, carried into the macOS Dock-reopen callback.
-/// wxdragon's Frame holds a raw window pointer, so it is not
-/// Send, but the reopen handler is only ever invoked by wx on
-/// the main thread and the slot's mutex serializes access, so
-/// moving the frame handle into that callback is sound.
-#[cfg(target_os = "macos")]
-#[derive(Clone, Copy)]
-struct ReopenFrame(Frame);
-
-#[cfg(target_os = "macos")]
-// SAFETY: see the type comment; the frame is only touched on
-// the main thread, through the mutex-guarded slot.
-unsafe impl Send for ReopenFrame {}
-
 #[allow(clippy::too_many_lines)] // the whole window wiring lives here
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     SystemOptions::set_option_by_int("msw.no-manifest-check", 1);
     let _instance_guard = acquire_instance();
-    wxdragon::main(|_app| {
+    wxdragon::main(|app| {
+        #[cfg(not(target_os = "macos"))]
+        let _ = &app;
         // macOS Dock reopen: clicking the Dock icon while the
         // window is hidden in the tray must bring it back. The
-        // callback is registered before the frame exists, so it
-        // shares a slot that is filled in right after creation
-        // and no-ops while empty.
+        // callback captures nothing (wxdragon's Frame is not
+        // Send); it fetches the app's top window when it fires,
+        // which is the main frame set below.
         #[cfg(target_os = "macos")]
-        let reopen_frame: Arc<Mutex<Option<ReopenFrame>>> = Arc::new(Mutex::new(None));
-        #[cfg(target_os = "macos")]
-        {
-            let slot = Arc::clone(&reopen_frame);
-            _app.on_reopen_app(move || {
-                if let Ok(guard) = slot.lock() {
-                    if let Some(frame) = *guard {
-                        if !frame.0.is_shown() {
-                            frame.0.show(true);
-                        }
-                        frame.0.raise();
+        app.on_reopen_app(|| {
+            if let Some(app) = wxdragon::app::get_app_instance() {
+                if let Some(window) = app.get_top_window() {
+                    if !window.is_shown() {
+                        window.show(true);
                     }
+                    window.raise();
                 }
-            });
-        }
+            }
+            wxdragon::app::activate_app();
+        });
         init_wx_translations();
         let frame = Frame::builder()
             .with_title("Accessible IPTV Client")
             .with_size(Size::new(800, 600))
             .build();
-        #[cfg(target_os = "macos")]
-        if let Ok(mut guard) = reopen_frame.lock() {
-            *guard = Some(ReopenFrame(frame));
-        }
+        wxdragon::app::set_top_window(&frame);
         frame.set_accessibility_label(&tr("Accessible IPTV Client"));
 
         let panel = Panel::builder(&frame).build();

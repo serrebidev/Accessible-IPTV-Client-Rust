@@ -324,7 +324,6 @@ impl TreeCtrl {
         {
             self.ctrl.select(&dv(id));
             self.report_selection(id);
-            return;
         }
         #[cfg(target_os = "linux")]
         {
