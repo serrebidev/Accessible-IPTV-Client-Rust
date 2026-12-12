@@ -1,9 +1,12 @@
-//! The tree control on Linux, where screen readers cannot read wxTreeCtrl.
+//! The tree control on Linux and macOS, where screen readers cannot
+//! reliably read wxTreeCtrl.
 //!
 //! wxGTK draws wxTreeCtrl itself, so Orca and Linda see an empty panel and
 //! arrowing through it says nothing. This keeps the wxTreeCtrl calls the app
-//! makes but sits on wxDataViewTreeCtrl, which is GTK's own tree view and is
-//! read like any other GTK tree. Windows and macOS keep the native wxTreeCtrl.
+//! makes but sits on wxDataViewTreeCtrl, which is GTK's own tree view on
+//! Linux and the native Cocoa data view on macOS, both read by the platform
+//! screen reader. Windows keeps the native wxTreeCtrl. The GTK-specific
+//! calls below are Linux-only; macOS needs none of them.
 //!
 //! Differences it papers over:
 //! - Every node is a container: one without children reads as a plain item,
@@ -57,9 +60,12 @@ thread_local! {
     static TREES: RefCell<HashMap<usize, Rc<Inner>>> = RefCell::new(HashMap::new());
 }
 
+#[cfg(target_os = "linux")]
 const GDK_KEY_UP: u32 = 0xff52;
+#[cfg(target_os = "linux")]
 const GDK_KEY_DOWN: u32 = 0xff54;
 
+#[cfg(target_os = "linux")]
 #[link(name = "gtk-3")]
 unsafe extern "C" {
     fn gtk_bin_get_child(bin: *mut c_void) -> *mut c_void;
@@ -100,10 +106,14 @@ impl TreeCtrlBuilder<'_> {
         };
         // The shim's own type-ahead replaces GTK's search box, which takes
         // focus into a popup the screen reader reads as a stray edit field.
-        let view = tree.view();
-        if !view.is_null() {
-            // SAFETY: a live GtkTreeView.
-            unsafe { gtk_tree_view_set_enable_search(view, 0) };
+        // Linux-only: macOS VoiceOver reads the native data view as-is.
+        #[cfg(target_os = "linux")]
+        {
+            let view = tree.view();
+            if !view.is_null() {
+                // SAFETY: a live GtkTreeView.
+                unsafe { gtk_tree_view_set_enable_search(view, 0) };
+            }
         }
         tree.bind_own_events();
         tree
@@ -140,7 +150,8 @@ impl TreeCtrl {
     }
 
     /// The `GtkTreeView`: a wxGTK data view's widget is a scrolled window
-    /// holding it.
+    /// holding it. Linux-only; the macOS data view is the native control.
+    #[cfg(target_os = "linux")]
     fn view(&self) -> *mut c_void {
         let widget = self.get_handle();
         if widget.is_null() {
@@ -302,40 +313,51 @@ impl TreeCtrl {
         self.ctrl.select(&dv(item.0));
     }
 
-    /// Moves the cursor and selection to `id` with GTK's own Up or Down key
-    /// binding, once per row on the way. Screen readers hear a cursor move
-    /// only when a key binding makes it, and the binding starts from the row
-    /// GTK last moved to itself: wx's `SetCurrentItem` is silent and ignored.
+    /// Moves the cursor and selection to `id`. On Linux that is done
+    /// with GTK's own Up or Down key binding, once per row on the way:
+    /// screen readers hear a cursor move only when a key binding makes
+    /// it, and the binding starts from the row GTK last moved to
+    /// itself, because wx's `SetCurrentItem` is silent and ignored.
+    /// Elsewhere (macOS) the native data view takes a plain select.
     fn go_to(&self, id: usize) {
-        let mut rows = Vec::new();
-        self.visible(0, &mut rows);
-        let target = rows.iter().position(|r| *r == id);
-        let here = self
-            .current()
-            .and_then(|c| rows.iter().position(|r| *r == c));
-        let (Some(target), Some(here)) = (target, here) else {
+        #[cfg(not(target_os = "linux"))]
+        {
             self.ctrl.select(&dv(id));
             self.report_selection(id);
             return;
-        };
-        let key = if target > here {
-            GDK_KEY_DOWN
-        } else {
-            GDK_KEY_UP
-        };
-        let view = self.view();
-        if view.is_null() {
-            return;
         }
-        let inner = self.inner();
-        inner.moving.set(true);
-        for _ in 0..target.abs_diff(here) {
-            // SAFETY: a live GtkTreeView.
-            unsafe { gtk_bindings_activate(view, key, 0) };
-        }
-        inner.moving.set(false);
-        if let Some(selected) = self.get_selection() {
-            self.report_selection(selected.0);
+        #[cfg(target_os = "linux")]
+        {
+            let mut rows = Vec::new();
+            self.visible(0, &mut rows);
+            let target = rows.iter().position(|r| *r == id);
+            let here = self
+                .current()
+                .and_then(|c| rows.iter().position(|r| *r == c));
+            let (Some(target), Some(here)) = (target, here) else {
+                self.ctrl.select(&dv(id));
+                self.report_selection(id);
+                return;
+            };
+            let key = if target > here {
+                GDK_KEY_DOWN
+            } else {
+                GDK_KEY_UP
+            };
+            let view = self.view();
+            if view.is_null() {
+                return;
+            }
+            let inner = self.inner();
+            inner.moving.set(true);
+            for _ in 0..target.abs_diff(here) {
+                // SAFETY: a live GtkTreeView.
+                unsafe { gtk_bindings_activate(view, key, 0) };
+            }
+            inner.moving.set(false);
+            if let Some(selected) = self.get_selection() {
+                self.report_selection(selected.0);
+            }
         }
     }
 

@@ -3,9 +3,12 @@
 // builds keep the console for development output. Same line
 // as BlindRadio and Blind Designer (validation 0096).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-#![cfg_attr(not(target_os = "linux"), forbid(unsafe_code))]
+#![cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    forbid(unsafe_code)
+)]
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(unsafe_code)] // GTK focus events require the native tree bindings.
 mod a11y_tree;
 mod buffer;
@@ -87,7 +90,7 @@ use std::{
 use wxdragon::event::EventType;
 use wxdragon::prelude::*;
 // GTK screen readers cannot read wxTreeCtrl; see a11y_tree.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::a11y_tree::{TreeCtrl, TreeItemId};
 use wxdragon::timer::Timer;
 use wxdragon::widgets::media_ctrl::SeekMode;
@@ -2666,9 +2669,9 @@ fn bind_actions(_frame: Frame, wiring: &Wiring, controls: Controls) {
         }
         assert!(category_timer.start(50, false));
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     category.on_selection_changed(category_changed);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     category.bind_internal(EventType::TREE_SEL_CHANGED, move |event| {
         category_changed();
         event.skip(true);
@@ -32839,6 +32842,33 @@ mod tests {
         assert!(window.contains("is_shown()"), "checks visibility first");
         assert!(window.contains("show(true)"), "shows a hidden frame");
         assert!(window.contains("raise()"), "raises the frame");
+    }
+
+    #[test]
+    fn category_tree_shim_is_enabled_on_macos() {
+        // Source-level check (this host cannot build the macOS
+        // path): the DataView tree shim must be compiled on
+        // macOS as well as Linux, so VoiceOver reads the native
+        // Cocoa data view instead of wxTreeCtrl.
+        let source = include_str!("main.rs");
+        let start = source
+            .find("mod a11y_tree;")
+            .expect("a11y_tree module declaration exists");
+        let window = &source[start.saturating_sub(300)..source.len().min(start + 120)];
+        assert!(
+            window.contains("#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]")
+                || window.contains("any(target_os = \"linux\", target_os = \"macos\")"),
+            "a11y_tree is enabled for Linux and macOS: {window:?}"
+        );
+        // The shim import gets the same gate.
+        let import_start = source
+            .find("use crate::a11y_tree::{TreeCtrl, TreeItemId};")
+            .expect("a11y_tree import exists");
+        let import_window = &source[import_start.saturating_sub(200)..import_start];
+        assert!(
+            import_window.contains("any(target_os = \"linux\", target_os = \"macos\")"),
+            "a11y_tree import is enabled for Linux and macOS"
+        );
     }
 
     #[test]
