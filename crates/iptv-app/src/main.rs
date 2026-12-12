@@ -12497,6 +12497,7 @@ fn play_channel_internal(
 }
 
 #[allow(clippy::too_many_arguments)] // play_channel_at plus the route flag
+#[allow(clippy::too_many_lines)] // every playback route lives here
 fn play_channel_inner(
     player: &Rc<RefCell<PlayerState>>,
     persist: &Persist,
@@ -12595,14 +12596,29 @@ fn play_channel_inner(
             }
         }
         PlayerChoice::Named(name) => {
-            let candidates = candidate_executables(&name, cfg!(windows), cfg!(target_os = "macos"));
-            let exe = if cfg!(windows) || cfg!(target_os = "macos") {
-                candidates
-                    .iter()
-                    .find(|path| std::path::Path::new(path).exists())
-                    .cloned()
+            // macOS MPV resolves through the shared resolver (PATH,
+            // then the well-known prefixes and bundles). The same
+            // resolved executable feeds launch_external, which is
+            // also where the MPV IPC subtitle session attaches.
+            let exe = if cfg!(target_os = "macos") && name == "MPV" {
+                let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                iptv_core::playback::resolve_mpv_executable(
+                    "",
+                    &home,
+                    &iptv_core::playback::path_lookup,
+                )
+                .map(|found| found.to_string_lossy().into_owned())
             } else {
-                candidates.into_iter().next()
+                let candidates =
+                    candidate_executables(&name, cfg!(windows), cfg!(target_os = "macos"));
+                if cfg!(windows) || cfg!(target_os = "macos") {
+                    candidates
+                        .iter()
+                        .find(|path| std::path::Path::new(path).exists())
+                        .cloned()
+                } else {
+                    candidates.into_iter().next()
+                }
             };
             match exe {
                 Some(exe) => {
@@ -12621,7 +12637,23 @@ fn play_channel_inner(
                 status.set_label("No custom player path is configured.");
             } else {
                 let name = detect_from_path(&path);
-                if launch_external(player, &name, &path, &request, status) && request.live {
+                // A custom MPV path stays authoritative on macOS:
+                // the shared resolver returns it exactly as set.
+                let exe = if cfg!(target_os = "macos") && name == "MPV" {
+                    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                    iptv_core::playback::resolve_mpv_executable(
+                        &path,
+                        &home,
+                        &iptv_core::playback::path_lookup,
+                    )
+                    .map_or_else(
+                        || path.clone(),
+                        |found| found.to_string_lossy().into_owned(),
+                    )
+                } else {
+                    path.clone()
+                };
+                if launch_external(player, &name, &exe, &request, status) && request.live {
                     record_recent(persist, channel);
                 }
             }

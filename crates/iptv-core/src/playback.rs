@@ -10,6 +10,7 @@
 //! seam; the core never spawns processes or opens sockets.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use crate::config::InternalPlayerSettings;
 use crate::Channel;
@@ -786,9 +787,71 @@ fn windows_candidates(player_name: &str) -> Vec<String> {
     }
 }
 
+/// The on-disk macOS MPV locations, in resolution order after PATH.
+#[must_use]
+fn macos_mpv_file_candidates(home: &Path) -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/opt/homebrew/bin/mpv"),
+        PathBuf::from("/usr/local/bin/mpv"),
+        PathBuf::from("/Applications/mpv.app/Contents/MacOS/mpv"),
+        home.join("Applications")
+            .join("mpv.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("mpv"),
+    ]
+}
+
+fn resolve_mpv_with_probe(
+    custom_path: &str,
+    home: &Path,
+    path_lookup: &dyn Fn(&str) -> Option<PathBuf>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    if !custom_path.is_empty() {
+        return Some(PathBuf::from(custom_path));
+    }
+    if let Some(hit) = path_lookup("mpv") {
+        return Some(hit);
+    }
+    macos_mpv_file_candidates(home)
+        .into_iter()
+        .find(|candidate| exists(candidate))
+}
+
+/// Resolve the MPV executable on macOS for both the external-player
+/// launch and the MPV IPC subtitle session (they share one launch).
+/// A configured custom path is authoritative: when set it is used
+/// exactly as configured, with no fallback. Otherwise PATH wins,
+/// then the Homebrew and Intel prefixes, then the app bundles.
+#[must_use]
+pub fn resolve_mpv_executable(
+    custom_path: &str,
+    home: &Path,
+    path_lookup: &dyn Fn(&str) -> Option<PathBuf>,
+) -> Option<PathBuf> {
+    resolve_mpv_with_probe(custom_path, home, path_lookup, &Path::exists)
+}
+
+/// The real PATH lookup injected into [`resolve_mpv_executable`]:
+/// the first `PATH` entry holding a file with this name.
+#[must_use]
+pub fn path_lookup(name: &str) -> Option<PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
 fn macos_candidates(player_name: &str) -> Vec<String> {
     {
         let paths: &[&str] = match player_name {
+            "MPV" => &[
+                "mpv",
+                "/opt/homebrew/bin/mpv",
+                "/usr/local/bin/mpv",
+                "/Applications/mpv.app/Contents/MacOS/mpv",
+            ],
             "VLC" => &["/Applications/VLC.app/Contents/MacOS/VLC"],
             "QuickTime" => &["/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player"],
             "iTunes/Apple Music" => &[
@@ -1605,7 +1668,18 @@ mod tests {
             candidate_executables("QuickTime", false, true)[0],
             "/Applications/QuickTime Player.app/Contents/MacOS/QuickTime Player"
         );
-        assert!(candidate_executables("MPV", false, true).is_empty());
+        let mpv_macos = candidate_executables("MPV", false, true);
+        for expected in [
+            "mpv",
+            "/opt/homebrew/bin/mpv",
+            "/usr/local/bin/mpv",
+            "/Applications/mpv.app/Contents/MacOS/mpv",
+        ] {
+            assert!(
+                mpv_macos.iter().any(|candidate| candidate == expected),
+                "macOS MPV candidates must include {expected}: {mpv_macos:?}"
+            );
+        }
         // Linux: bare commands; unconfigured players yield none.
         assert_eq!(
             candidate_executables("Celluloid", false, false),
@@ -1614,6 +1688,77 @@ mod tests {
         assert_eq!(candidate_executables("MPC-BE", false, false), ["mpc-be"]);
         assert!(candidate_executables("MPC", false, false).is_empty());
         assert!(candidate_executables("Winamp", false, false).is_empty());
+    }
+
+    #[test]
+    fn macos_mpv_resolution_order() {
+        let home =
+            std::env::temp_dir().join(format!("iptv-mpv-resolve-home-{}", std::process::id()));
+        let home_bundle = home
+            .join("Applications")
+            .join("mpv.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("mpv");
+        let none_lookup = |_: &str| None;
+        let no_probe = |_: &Path| false;
+
+        // A configured custom path is authoritative, even when it
+        // does not exist and PATH would have answered.
+        let resolved = resolve_mpv_with_probe(
+            "/missing/custom/mpv",
+            &home,
+            &|name: &str| Some(PathBuf::from(format!("/path/{name}"))),
+            &no_probe,
+        );
+        assert_eq!(resolved, Some(PathBuf::from("/missing/custom/mpv")));
+
+        // PATH wins over every on-disk location.
+        let resolved = resolve_mpv_with_probe(
+            "",
+            &home,
+            &|_: &str| Some(PathBuf::from("/path/mpv")),
+            &|_: &Path| true,
+        );
+        assert_eq!(resolved, Some(PathBuf::from("/path/mpv")));
+
+        // Homebrew before /usr/local.
+        let resolved = resolve_mpv_with_probe("", &home, &none_lookup, &|_: &Path| true);
+        assert_eq!(resolved, Some(PathBuf::from("/opt/homebrew/bin/mpv")));
+
+        // /usr/local when Homebrew is absent.
+        let resolved = resolve_mpv_with_probe("", &home, &none_lookup, &|candidate: &Path| {
+            candidate == Path::new("/usr/local/bin/mpv")
+        });
+        assert_eq!(resolved, Some(PathBuf::from("/usr/local/bin/mpv")));
+
+        // The system bundle before the home bundle.
+        let resolved = resolve_mpv_with_probe("", &home, &none_lookup, &|candidate: &Path| {
+            candidate == Path::new("/Applications/mpv.app/Contents/MacOS/mpv")
+                || candidate == home_bundle.as_path()
+        });
+        assert_eq!(
+            resolved,
+            Some(PathBuf::from("/Applications/mpv.app/Contents/MacOS/mpv"))
+        );
+
+        // The home bundle uses the injected home last.
+        let resolved = resolve_mpv_with_probe("", &home, &none_lookup, &|candidate: &Path| {
+            candidate == home_bundle.as_path()
+        });
+        assert_eq!(resolved, Some(home_bundle));
+
+        // Nothing anywhere resolves to None.
+        assert_eq!(
+            resolve_mpv_with_probe("", &home, &none_lookup, &no_probe),
+            None
+        );
+
+        // The public wrapper honours a custom path without probing.
+        assert_eq!(
+            resolve_mpv_executable("/missing/custom/mpv", &home, &none_lookup),
+            Some(PathBuf::from("/missing/custom/mpv"))
+        );
     }
 
     #[test]
