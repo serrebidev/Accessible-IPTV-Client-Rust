@@ -485,7 +485,7 @@ pub fn resolve_hls_input(
         if !(current.starts_with("http://") || current.starts_with("https://")) {
             return Err("invalid HLS master nesting".to_string());
         }
-        let agent = ureq::Agent::config_builder()
+        let agent = iptv_core::http::http_agent_builder()
             .timeout_global(Some(Duration::from_secs(5)))
             .build()
             .new_agent();

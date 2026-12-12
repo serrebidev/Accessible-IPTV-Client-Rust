@@ -283,7 +283,7 @@ pub fn probe_media(url: &str) -> ProbedMedia {
         }
         return result;
     }
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http::http_agent_builder()
         .timeout_global(Some(Duration::from_secs(3)))
         .build()
         .into();

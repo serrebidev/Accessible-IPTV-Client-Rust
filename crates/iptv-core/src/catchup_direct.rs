@@ -579,7 +579,7 @@ impl Default for UreqProbeTransport {
 impl UreqProbeTransport {
     #[must_use]
     pub fn new(timeout: Duration) -> Self {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
+        let agent: ureq::Agent = crate::http::http_agent_builder()
             .max_redirects(0)
             .http_status_as_error(false)
             .timeout_global(Some(timeout))

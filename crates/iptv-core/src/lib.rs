@@ -57,6 +57,7 @@ pub mod ffmpeg;
 pub mod guide;
 pub mod guide_match;
 mod guide_match_data;
+pub mod http;
 pub mod i18n;
 pub mod instance;
 pub mod loading;

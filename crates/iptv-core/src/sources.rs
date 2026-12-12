@@ -116,7 +116,7 @@ fn fetch_http(url: &str, current: &dyn Fn() -> bool) -> Result<String, LoadFailu
     if !current() {
         return Err(LoadFailure::Unreadable);
     }
-    let agent = ureq::Agent::config_builder()
+    let agent = crate::http::http_agent_builder()
         .timeout_global(Some(std::time::Duration::from_mins(5)))
         .build()
         .new_agent();
