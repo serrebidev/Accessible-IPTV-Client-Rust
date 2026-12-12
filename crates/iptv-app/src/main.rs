@@ -130,15 +130,41 @@ fn acquire_instance() -> Option<iptv_core::instance::InstanceGuard> {
     guard
 }
 
+#[allow(clippy::too_many_lines)] // the whole window wiring lives here
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     SystemOptions::set_option_by_int("msw.no-manifest-check", 1);
     let _instance_guard = acquire_instance();
-    wxdragon::main(|_| {
+    wxdragon::main(|_app| {
+        // macOS Dock reopen: clicking the Dock icon while the
+        // window is hidden in the tray must bring it back. The
+        // callback is registered before the frame exists, so it
+        // shares a slot that is filled in right after creation
+        // and no-ops while empty.
+        #[cfg(target_os = "macos")]
+        let reopen_frame: Arc<Mutex<Option<Frame>>> = Arc::new(Mutex::new(None));
+        #[cfg(target_os = "macos")]
+        {
+            let slot = Arc::clone(&reopen_frame);
+            _app.on_reopen_app(move || {
+                if let Ok(guard) = slot.lock() {
+                    if let Some(frame) = *guard {
+                        if !frame.is_shown() {
+                            frame.show(true);
+                        }
+                        frame.raise();
+                    }
+                }
+            });
+        }
         init_wx_translations();
         let frame = Frame::builder()
             .with_title("Accessible IPTV Client")
             .with_size(Size::new(800, 600))
             .build();
+        #[cfg(target_os = "macos")]
+        if let Ok(mut guard) = reopen_frame.lock() {
+            *guard = Some(frame);
+        }
         frame.set_accessibility_label(&tr("Accessible IPTV Client"));
 
         let panel = Panel::builder(&frame).build();
@@ -32760,6 +32786,27 @@ mod tests {
             !body.contains("accessibility_description"),
             "no accessible description override on the item tree"
         );
+    }
+
+    #[test]
+    fn macos_dock_reopen_is_registered() {
+        // Source-level check (this host cannot build the macOS
+        // path): the Dock reopen handler must stay macOS-gated,
+        // registered on the wx App, and must show and raise the
+        // main frame through the shared slot.
+        let source = include_str!("main.rs");
+        let start = source
+            .find("on_reopen_app")
+            .expect("on_reopen_app registration exists");
+        let window = &source[start.saturating_sub(600)..source.len().min(start + 900)];
+        // The registration block is macOS-gated.
+        assert!(
+            window.contains("target_os = \"macos\""),
+            "macOS gate present"
+        );
+        assert!(window.contains("is_shown()"), "checks visibility first");
+        assert!(window.contains("show(true)"), "shows a hidden frame");
+        assert!(window.contains("raise()"), "raises the frame");
     }
 
     #[test]
