@@ -1533,6 +1533,8 @@ fn bind_browser(
     suffixes: Rc<EpgSuffixes>,
     epg_rows: Rc<RefCell<Vec<EpgSearchRow>>>,
 ) {
+    #[cfg(target_os = "macos")]
+    let _ = config::migrate_config_to_user_dir();
     let candidates = config::config_candidates();
     let mut loaded = config::load(&candidates, &config::default_write_target());
     // Python: a staged restore finishes before any scheduler,

@@ -635,22 +635,74 @@ pub fn load(candidates: &[PathBuf], write_target: &Path) -> Loaded {
     }
 }
 
-/// The per-user config directory: `%APPDATA%` on Windows, `$XDG_CONFIG_HOME`
-/// or `~/.config` elsewhere.
+/// The macOS per-user config directory under a given home.
+#[must_use]
+fn macos_user_config_dir(home: &Path) -> PathBuf {
+    home.join("Library")
+        .join("Application Support")
+        .join(APP_DATA_DIR_NAME)
+}
+
+/// The pre-fix per-user config directory under a given home and
+/// optional XDG config home (the old macOS location).
+#[must_use]
+fn legacy_user_config_dir(home: &Path, xdg: Option<&Path>) -> PathBuf {
+    match xdg {
+        Some(xdg) if !xdg.as_os_str().is_empty() => xdg.join(APP_DATA_DIR_NAME),
+        _ => home.join(".config").join(APP_DATA_DIR_NAME),
+    }
+}
+
+#[must_use]
+fn user_config_dir_for(
+    is_macos: bool,
+    is_windows: bool,
+    home: &Path,
+    xdg: Option<&Path>,
+    appdata: Option<&Path>,
+) -> PathBuf {
+    if is_windows {
+        if let Some(appdata) = appdata {
+            return appdata.join(APP_DATA_DIR_NAME);
+        }
+    }
+    if is_macos {
+        return macos_user_config_dir(home);
+    }
+    legacy_user_config_dir(home, xdg)
+}
+
+#[must_use]
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map_or_else(PathBuf::new, PathBuf::from)
+}
+
+#[must_use]
+fn xdg_config_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+}
+
+/// The legacy (pre-fix) config file on this host: the old
+/// per-user location, which on macOS was `~/.config` style.
+#[must_use]
+pub fn legacy_user_config_file() -> PathBuf {
+    legacy_user_config_dir(&home_dir(), xdg_config_home().as_deref()).join(CONFIG_FILE_NAME)
+}
+
+/// The per-user config directory: `%APPDATA%` on Windows,
+/// `~/Library/Application Support` on macOS (XDG is ignored
+/// there), and `$XDG_CONFIG_HOME` or `~/.config` elsewhere.
 #[must_use]
 pub fn user_config_dir() -> PathBuf {
-    if cfg!(windows) {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            return PathBuf::from(appdata).join(APP_DATA_DIR_NAME);
-        }
-    }
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        if !xdg.is_empty() {
-            return PathBuf::from(xdg).join(APP_DATA_DIR_NAME);
-        }
-    }
-    let home = std::env::var_os("HOME").unwrap_or_default();
-    PathBuf::from(home).join(".config").join(APP_DATA_DIR_NAME)
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    let xdg = xdg_config_home();
+    user_config_dir_for(
+        cfg!(target_os = "macos"),
+        cfg!(windows),
+        &home_dir(),
+        xdg.as_deref(),
+        appdata.as_deref(),
+    )
 }
 
 /// The directory the executable lives in (Python's `get_app_dir`).
@@ -683,21 +735,128 @@ pub fn dir_writable(dir: &Path) -> bool {
     }
 }
 
+#[must_use]
+fn default_write_target_for(
+    is_macos: bool,
+    user_target: &Path,
+    exe_target: Option<&Path>,
+    exe_writable: bool,
+    cwd_writable: bool,
+) -> PathBuf {
+    if is_macos {
+        return user_target.to_path_buf();
+    }
+    if let Some(exe_target) = exe_target {
+        if exe_writable {
+            return exe_target.to_path_buf();
+        }
+    }
+    if cwd_writable {
+        return PathBuf::from(CONFIG_FILE_NAME);
+    }
+    user_target.to_path_buf()
+}
+
 /// The write target when no existing config was loaded (Python's
 /// `_config_write_target` with nothing loaded): the portable
 /// location beside the executable when it is writable, then the
-/// working directory, then the per-user directory.
+/// working directory, then the per-user directory. On macOS the
+/// executable directory is inside the app bundle, so the
+/// per-user directory always wins there.
 #[must_use]
 pub fn default_write_target() -> PathBuf {
-    if let Some(dir) = exe_dir() {
-        if dir_writable(&dir) {
-            return dir.join(CONFIG_FILE_NAME);
+    let user_target = user_config_dir().join(CONFIG_FILE_NAME);
+    let exe_dir_opt = exe_dir();
+    let exe_target = exe_dir_opt.as_ref().map(|dir| dir.join(CONFIG_FILE_NAME));
+    let exe_writable = exe_dir_opt.as_ref().is_some_and(|dir| dir_writable(dir));
+    default_write_target_for(
+        cfg!(target_os = "macos"),
+        &user_target,
+        exe_target.as_deref(),
+        exe_writable,
+        dir_writable(Path::new(".")),
+    )
+}
+
+#[must_use]
+fn config_candidates_for(
+    is_macos: bool,
+    exe_file: Option<&Path>,
+    cwd_file: &Path,
+    user_file: &Path,
+    legacy_file: &Path,
+) -> Vec<PathBuf> {
+    if is_macos {
+        let mut candidates: Vec<PathBuf> = vec![user_file.to_path_buf()];
+        if let Some(exe_file) = exe_file {
+            candidates.push(exe_file.to_path_buf());
+        }
+        candidates.push(cwd_file.to_path_buf());
+        candidates.push(legacy_file.to_path_buf());
+        let mut seen: Vec<PathBuf> = Vec::new();
+        candidates.retain(|candidate| {
+            if seen.contains(candidate) {
+                false
+            } else {
+                seen.push(candidate.clone());
+                true
+            }
+        });
+        return candidates;
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(exe_file) = exe_file {
+        candidates.push(exe_file.to_path_buf());
+    }
+    candidates.push(cwd_file.to_path_buf());
+    candidates.push(user_file.to_path_buf());
+    candidates.dedup();
+    candidates
+}
+
+/// Copy the first existing legacy config to `user_file`, creating
+/// its directory. Never overwrites an existing `user_file` and
+/// never modifies the legacy file. Returns the new path on a copy.
+fn migrate_config_with(user_file: &Path, legacy_candidates: &[PathBuf]) -> Option<PathBuf> {
+    use std::io::Write as _;
+    if user_file.exists() {
+        return None;
+    }
+    let legacy = legacy_candidates.iter().find(|path| path.is_file())?;
+    if let Some(parent) = user_file.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).ok()?;
         }
     }
-    if dir_writable(Path::new(".")) {
-        return PathBuf::from(CONFIG_FILE_NAME);
+    let mut reader = fs::File::open(legacy).ok()?;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(user_file)
+        .ok()?;
+    std::io::copy(&mut reader, &mut writer).ok()?;
+    writer.flush().ok()?;
+    Some(user_file.to_path_buf())
+}
+
+/// macOS-only, never-overwrite migration: when the macOS
+/// per-user config does not exist yet, copy the first legacy
+/// config (executable directory, then working directory, then
+/// the old `~/.config` style location) there. The legacy file
+/// is left byte-identical. No-op on other platforms.
+#[must_use]
+pub fn migrate_config_to_user_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
     }
-    user_config_dir().join(CONFIG_FILE_NAME)
+    let user_file = user_config_dir().join(CONFIG_FILE_NAME);
+    let mut legacy: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = exe_dir() {
+        legacy.push(dir.join(CONFIG_FILE_NAME));
+    }
+    legacy.push(PathBuf::from(CONFIG_FILE_NAME));
+    legacy.push(legacy_user_config_file());
+    migrate_config_with(&user_file, &legacy)
 }
 
 /// Read candidates in Python's order (port of
@@ -709,14 +868,15 @@ pub fn default_write_target() -> PathBuf {
 /// covers the nothing-loaded case with the writable fallback.
 #[must_use]
 pub fn config_candidates() -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = exe_dir() {
-        candidates.push(dir.join(CONFIG_FILE_NAME));
-    }
-    candidates.push(PathBuf::from(CONFIG_FILE_NAME));
-    candidates.push(user_config_dir().join(CONFIG_FILE_NAME));
-    candidates.dedup();
-    candidates
+    let exe_dir_opt = exe_dir();
+    let exe_file = exe_dir_opt.as_ref().map(|dir| dir.join(CONFIG_FILE_NAME));
+    config_candidates_for(
+        cfg!(target_os = "macos"),
+        exe_file.as_deref(),
+        Path::new(CONFIG_FILE_NAME),
+        &user_config_dir().join(CONFIG_FILE_NAME),
+        &legacy_user_config_file(),
+    )
 }
 
 #[cfg(test)]
@@ -937,5 +1097,115 @@ mod tests {
         let reloaded = load(std::slice::from_ref(&target), &target);
         assert_eq!(reloaded.config.favorites(), vec!["k1", "k2"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn macos_user_config_dir_is_under_application_support() {
+        let home = Path::new("/home/tester");
+        let dir = user_config_dir_for(true, false, home, Some(Path::new("/some/xdg")), None);
+        assert_eq!(
+            dir,
+            Path::new("/home/tester/Library/Application Support/AccessibleIPTVClient")
+        );
+        // The legacy location the migration reads from stays XDG-style.
+        assert_eq!(
+            legacy_user_config_dir(home, None),
+            Path::new("/home/tester/.config/AccessibleIPTVClient")
+        );
+        assert_eq!(
+            legacy_user_config_dir(home, Some(Path::new("/some/xdg"))),
+            Path::new("/some/xdg/AccessibleIPTVClient")
+        );
+    }
+
+    #[test]
+    fn macos_write_target_ignores_a_writable_exe_dir() {
+        let user = Path::new(
+            "/home/tester/Library/Application Support/AccessibleIPTVClient/iptvclient.conf",
+        );
+        let exe =
+            Path::new("/Applications/AccessibleIPTVClient.app/Contents/MacOS/iptvclient.conf");
+        assert_eq!(
+            default_write_target_for(true, user, Some(exe), true, true),
+            user.to_path_buf()
+        );
+        // Other platforms keep the portable preference.
+        assert_eq!(
+            default_write_target_for(false, user, Some(exe), true, true),
+            exe.to_path_buf()
+        );
+    }
+
+    #[test]
+    fn macos_candidate_order_puts_the_user_file_first() {
+        let user = Path::new("/user/iptvclient.conf");
+        let exe = Path::new("/exe/iptvclient.conf");
+        let cwd = Path::new("iptvclient.conf");
+        let legacy = Path::new("/home/tester/.config/AccessibleIPTVClient/iptvclient.conf");
+        let candidates = config_candidates_for(true, Some(exe), cwd, user, legacy);
+        assert_eq!(
+            candidates,
+            vec![
+                user.to_path_buf(),
+                exe.to_path_buf(),
+                cwd.to_path_buf(),
+                legacy.to_path_buf()
+            ]
+        );
+        let other = config_candidates_for(false, Some(exe), cwd, user, legacy);
+        assert_eq!(
+            other,
+            vec![exe.to_path_buf(), cwd.to_path_buf(), user.to_path_buf()]
+        );
+    }
+
+    #[test]
+    fn migration_copies_the_first_legacy_file_without_touching_it() {
+        let dir =
+            std::env::temp_dir().join(format!("iptv-config-migrate-{}-copy", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let user_file = dir.join("user").join(CONFIG_FILE_NAME);
+        let first = dir.join("exe").join(CONFIG_FILE_NAME);
+        let second = dir.join("cwd").join(CONFIG_FILE_NAME);
+        fs::create_dir_all(first.parent().expect("p")).expect("dir");
+        fs::create_dir_all(second.parent().expect("p")).expect("dir");
+        fs::write(&first, "first-bytes").expect("write");
+        fs::write(&second, "second-bytes").expect("write");
+        let migrated = migrate_config_with(&user_file, &[first.clone(), second.clone()]);
+        assert_eq!(migrated, Some(user_file.clone()));
+        assert_eq!(fs::read(&user_file).expect("read"), b"first-bytes");
+        assert_eq!(fs::read(&first).expect("read"), b"first-bytes");
+        assert_eq!(fs::read(&second).expect("read"), b"second-bytes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_never_overwrites_an_existing_user_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "iptv-config-migrate-{}-nooverwrite",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("dir");
+        let user_file = dir.join("user").join(CONFIG_FILE_NAME);
+        let legacy = dir.join("exe").join(CONFIG_FILE_NAME);
+        fs::create_dir_all(user_file.parent().expect("p")).expect("dir");
+        fs::create_dir_all(legacy.parent().expect("p")).expect("dir");
+        fs::write(&user_file, "new-bytes").expect("write");
+        fs::write(&legacy, "legacy-bytes").expect("write");
+        assert_eq!(
+            migrate_config_with(&user_file, std::slice::from_ref(&legacy)),
+            None
+        );
+        assert_eq!(fs::read(&user_file).expect("read"), b"new-bytes");
+        assert_eq!(fs::read(&legacy).expect("read"), b"legacy-bytes");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn migration_is_a_noop_off_macos() {
+        assert_eq!(migrate_config_to_user_dir(), None);
     }
 }
