@@ -334,8 +334,7 @@ pub fn parse_xmltv_time(value: &str) -> Option<i64> {
         let mut iso = value.replace(' ', "");
         if let Some(stripped) = iso.strip_suffix('Z') {
             iso = format!("{stripped}+00:00");
-        } else if iso.len() > 5 {
-            let tail = &iso[iso.len() - 5..];
+        } else if let Some(tail) = iso.len().checked_sub(5).and_then(|at| iso.get(at..)) {
             if (tail.starts_with('+') || tail.starts_with('-'))
                 && tail[1..].bytes().all(|b| b.is_ascii_digit())
             {
@@ -3389,6 +3388,18 @@ mod tests {
         assert_eq!(utc, plus2);
         let no_offset = parse_xmltv_time("20261101180000").expect("naive");
         assert_eq!(utc, no_offset);
+    }
+
+    #[test]
+    fn xmltv_time_ignores_non_ascii_garbage() {
+        // Five bytes from the end lands inside a character here: slicing
+        // there panicked and took the whole guide import down.
+        assert_eq!(parse_xmltv_time("2026-11-01T19:00:00\u{20ac}\u{20ac}"), None);
+        assert_eq!(parse_xmltv_time("T\u{e9}l\u{e9}"), None);
+        assert_eq!(
+            parse_xmltv_time("2026-11-01T20:00:00 +0200"),
+            parse_xmltv_time("20261101180000 +0000")
+        );
     }
 
     #[test]
