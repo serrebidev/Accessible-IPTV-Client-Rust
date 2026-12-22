@@ -3394,7 +3394,10 @@ mod tests {
     fn xmltv_time_ignores_non_ascii_garbage() {
         // Five bytes from the end lands inside a character here: slicing
         // there panicked and took the whole guide import down.
-        assert_eq!(parse_xmltv_time("2026-11-01T19:00:00\u{20ac}\u{20ac}"), None);
+        assert_eq!(
+            parse_xmltv_time("2026-11-01T19:00:00\u{20ac}\u{20ac}"),
+            None
+        );
         assert_eq!(parse_xmltv_time("T\u{e9}l\u{e9}"), None);
         assert_eq!(
             parse_xmltv_time("2026-11-01T20:00:00 +0200"),
