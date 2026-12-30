@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## 0.4.76
+
+- Library updates under the hood, including a new version of the library behind the Linux tray icon. The tray menu and its actions work exactly as before.
+
 ## 0.4.75
 
 - A guide with a broken programme time no longer stops the whole guide import.
