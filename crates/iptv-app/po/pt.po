@@ -5853,3 +5853,6 @@ msgstr ""
 
 msgid "MPV could not apply the equalizer settings; playback continues without them."
 msgstr ""
+
+msgid "This copy is updated by your system's software manager, so it cannot update itself."
+msgstr "Esta cópia é atualizada pelo gestor de software do seu sistema, por isso não se pode atualizar sozinha."

@@ -5802,3 +5802,6 @@ msgstr ""
 
 msgid "MPV could not apply the equalizer settings; playback continues without them."
 msgstr ""
+
+msgid "This copy is updated by your system's software manager, so it cannot update itself."
+msgstr "このコピーはシステムのソフトウェア管理によって更新されるため、自身を更新することはできません。"

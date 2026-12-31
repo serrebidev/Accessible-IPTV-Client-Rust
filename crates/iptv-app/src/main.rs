@@ -11578,6 +11578,12 @@ fn update_handoff_now(wiring: &Wiring) -> UpdateHandoff {
 static UPDATE_INSTALL_READY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// Whether Nix installed this copy (Sona Linux, NixOS). Its folder is read-only, so
+/// updates come from the system and never from here.
+fn installed_by_nix() -> bool {
+    std::env::current_exe().is_ok_and(|exe| exe.starts_with("/nix/store"))
+}
+
 /// Run a signed update check. ship-shape does the work on its
 /// own thread and drives its dialogs from the frame: Manual
 /// also reports "up to date" and errors; Automatic stays quiet
@@ -11589,6 +11595,19 @@ static UPDATE_INSTALL_READY: std::sync::atomic::AtomicBool =
 /// own exit path (recordings finalize and drain first), not
 /// ship-shape's forced frame close.
 fn check_updates(wiring: &Wiring, frame: &Frame, trigger: ship_shape::ui::CheckTrigger) {
+    if installed_by_nix() {
+        if matches!(trigger, ship_shape::ui::CheckTrigger::Manual) {
+            MessageDialog::builder(
+                frame,
+                &tr("This copy is updated by your system's software manager, so it cannot update itself."),
+                "Accessible IPTV Client",
+            )
+            .with_style(MessageDialogStyle::OK | MessageDialogStyle::IconInformation)
+            .build()
+            .show_modal_tracked();
+        }
+        return;
+    }
     if update_handoff_now(wiring) == UpdateHandoff::Defer {
         wiring.update_check_pending.set(true);
         wiring
