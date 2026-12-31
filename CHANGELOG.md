@@ -8,6 +8,7 @@ Forgejo release note, taken from this file by the release workflow.
 ## Unreleased
 
 - Chromecast support uses a library that is still maintained, which also brings newer encryption and message libraries with security fixes.
+- The programme guide no longer fails to open when two parts of the app update an older guide database at the same time.
 
 ## 0.4.77
 

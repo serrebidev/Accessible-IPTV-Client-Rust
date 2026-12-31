@@ -135,7 +135,7 @@ impl EpgStore {
              );",
         )
         .map_err(|e| e.to_string())?;
-        let mut store = Self { conn };
+        let store = Self { conn };
         store.migrate()?;
         Ok(store)
     }
@@ -143,8 +143,51 @@ impl EpgStore {
     /// Add the columns per-source imports need to databases from
     /// older builds, backfill normalized names once, and make
     /// programme slots unique so the upsert can conflict on them.
+    ///
+    /// Several connections can open the same older database at
+    /// once, so the check and the changes share one write lock. A
+    /// current database takes none: an import can hold it for long.
+    fn migrate(&self) -> Result<(), String> {
+        if self.schema_is_current()? {
+            return Ok(());
+        }
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| e.to_string())?;
+        let result = self
+            .migrate_locked()
+            .and_then(|()| self.conn.execute_batch("COMMIT").map_err(|e| e.to_string()));
+        if result.is_err() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        result
+    }
+
+    fn schema_is_current(&self) -> Result<bool, String> {
+        for (table, column) in [
+            ("channels", "norm_name"),
+            ("channels", "last_seen"),
+            ("channels", "xmltv_id"),
+            ("programmes", "episode"),
+            ("programmes", "subtitle"),
+        ] {
+            if !self.column_exists(table, column)? {
+                return Ok(false);
+            }
+        }
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index'
+                 AND name IN ('idx_programmes_slot', 'idx_programmes_start_cover')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|n| n == 2)
+            .map_err(|e| e.to_string())
+    }
+
     #[allow(clippy::too_many_lines)] // one migration per older schema
-    fn migrate(&mut self) -> Result<(), String> {
+    fn migrate_locked(&self) -> Result<(), String> {
         let columns: Vec<String> = {
             let mut statement = self
                 .conn
@@ -215,18 +258,15 @@ impl EpgStore {
                 }
                 out
             };
-            let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-            {
-                let mut update = tx
-                    .prepare("UPDATE channels SET norm_name = ?2 WHERE id = ?1")
+            let mut update = self
+                .conn
+                .prepare("UPDATE channels SET norm_name = ?2 WHERE id = ?1")
+                .map_err(|e| e.to_string())?;
+            for (id, display) in &rows {
+                update
+                    .execute([id, &norm_name(display)])
                     .map_err(|e| e.to_string())?;
-                for (id, display) in &rows {
-                    update
-                        .execute([id, &norm_name(display)])
-                        .map_err(|e| e.to_string())?;
-                }
             }
-            tx.commit().map_err(|e| e.to_string())?;
         }
         // Python's upsert keys programmes by (channel, start, stop);
         // older databases can hold duplicate slots, so keep the
@@ -1581,6 +1621,38 @@ mod tests {
     use super::{at_channel_labels, EpgStore};
     use crate::epg::{EpgChannel, EpgGuide, Programme};
     use std::collections::HashMap;
+
+    #[test]
+    fn several_connections_can_open_an_older_store_at_once() {
+        let dir = std::env::temp_dir().join(format!("epg-open-race-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("folder");
+        for round in 0..20 {
+            let path = dir.join(format!("{round}.db"));
+            rusqlite::Connection::open(&path)
+                .and_then(|conn| {
+                    conn.execute_batch(
+                        "CREATE TABLE channels (id TEXT PRIMARY KEY, display_name TEXT NOT NULL);
+                         INSERT INTO channels VALUES ('one', 'Channel One');",
+                    )
+                })
+                .expect("older store");
+            let barrier = std::sync::Barrier::new(4);
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        let store = EpgStore::open(&path).expect("open");
+                        let name: String = store
+                            .conn
+                            .query_row("SELECT norm_name FROM channels", [], |row| row.get(0))
+                            .expect("name");
+                        assert!(!name.is_empty());
+                    });
+                }
+            });
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn at_channel_labels_disambiguate_like_python() {
