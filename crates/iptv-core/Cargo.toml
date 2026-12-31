@@ -30,7 +30,7 @@ libc.workspace = true
 
 [package]
 name = "iptv-core"
-version = "0.4.77"
+version = "0.4.78"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
