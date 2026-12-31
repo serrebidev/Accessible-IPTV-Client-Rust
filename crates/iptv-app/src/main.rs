@@ -812,6 +812,9 @@ struct Wiring {
     /// and the hourly automatic update check (S07). The main tick
     /// timer stops when idle, so these live on their own.
     housekeeping: Rc<Timer<Frame>>,
+    /// Drains the Linux tray icon's commands (`bind_linux_tray`).
+    #[cfg(target_os = "linux")]
+    tray_timer: Rc<Timer<Frame>>,
     /// The help topic of the main-window control that last took
     /// focus, so the Help menu opens where the user is (S10).
     help_focus_topic: Rc<RefCell<&'static str>>,
@@ -1756,6 +1759,8 @@ fn bind_browser(
         tray: Rc::new(build_tray_icon()),
         i18n,
         housekeeping: Rc::new(Timer::new(&frame)),
+        #[cfg(target_os = "linux")]
+        tray_timer: Rc::new(Timer::new(&frame)),
         help_focus_topic: Rc::new(RefCell::new("user-guide")),
         applied_query: Rc::new(RefCell::new(String::new())),
         vod_worker: Rc::new(VodWorker::new()),
@@ -2107,6 +2112,11 @@ fn exit_tail(wiring: &Wiring) {
     for timer in wiring.player.borrow_mut().player_timers.drain(..) {
         timer.stop();
     }
+    // A timer that ticks after its frame is destroyed crashes the app.
+    wiring.epg_timer.stop();
+    wiring.housekeeping.stop();
+    #[cfg(target_os = "linux")]
+    wiring.tray_timer.stop();
     release_engine_off_thread(&wiring.player);
 }
 
@@ -7982,6 +7992,8 @@ fn clone_wiring(wiring: &Wiring) -> Wiring {
         tray: Rc::clone(&wiring.tray),
         i18n: Rc::clone(&wiring.i18n),
         housekeeping: Rc::clone(&wiring.housekeeping),
+        #[cfg(target_os = "linux")]
+        tray_timer: Rc::clone(&wiring.tray_timer),
         help_focus_topic: Rc::clone(&wiring.help_focus_topic),
         applied_query: Rc::clone(&wiring.applied_query),
         vod_worker: Rc::clone(&wiring.vod_worker),
@@ -8144,16 +8156,15 @@ fn bind_tray(frame: Frame, wiring: &Wiring, status: Status) {
 
 /// Linux tray drain: a timer follows the player/recording state
 /// the menu items enable from, and runs each SNI command through
-/// the same dispatch as the wx tray menu. The tray and timer are
-/// leaked like the other long-lived timers; process exit takes
-/// the icon down with the app.
+/// the same dispatch as the wx tray menu. The tray is leaked;
+/// process exit takes the icon down with the app. `exit_tail`
+/// stops the timer.
 #[cfg(target_os = "linux")]
 fn bind_linux_tray(frame: Frame, wiring: &Wiring, status: Status, tray: linux_tray::LinuxTray) {
     let tray: &'static linux_tray::LinuxTray = Box::leak(Box::new(tray));
     let tick_wiring = clone_wiring(wiring);
-    let timer = Box::leak(Box::new(Timer::new(&frame)));
     let last_state = std::cell::Cell::new((false, false));
-    timer.on_tick(move |_| {
+    wiring.tray_timer.on_tick(move |_| {
         let loaded = tick_wiring.player.borrow().current_channel.is_some();
         let recording = tick_wiring.recordings.borrow().active_count() > 0;
         if last_state.replace((loaded, recording)) != (loaded, recording) {
@@ -8172,7 +8183,7 @@ fn bind_linux_tray(frame: Frame, wiring: &Wiring, status: Status, tray: linux_tr
             dispatch_tray_menu(&tick_wiring, frame, status, id);
         }
     });
-    timer.start(200, false);
+    let _ = wiring.tray_timer.start(200, false);
 }
 
 /// One tray menu selection.
