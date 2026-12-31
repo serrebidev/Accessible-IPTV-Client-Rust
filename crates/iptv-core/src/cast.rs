@@ -2233,7 +2233,7 @@ pub fn normalize_request_headers(
 // ---------------------------------------------------------------------------
 // Chromecast (casting.py's `_scan_chromecast` / `_play_chromecast`):
 // mDNS discovery of `_googlecast._tcp`, Cast V2 control through the
-// `chromecast` crate (lib name `rust_cast`). The crate has no
+// `rust_cast` crate. The crate has no
 // discovery module, so discovery is ours (mdns-sd).
 // ---------------------------------------------------------------------------
 
@@ -2549,6 +2549,8 @@ struct ChromecastSession {
 fn chromecast_connect(device: &CastDevice) -> Result<ChromecastSession, String> {
     let (host, port) = parse_cast_endpoint(&device.control_url)
         .ok_or_else(|| "Cast request failed: no address for this device".to_string())?;
+    // rust_cast adds a second crypto provider to rustls, which then panics unless one is chosen.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let conn = rust_cast::CastDevice::connect_without_host_verification(host, port)
         .map_err(|e| format!("Cast request failed: {e}"))?;
     conn.connection
@@ -4104,6 +4106,20 @@ mod tests {
             .expect("stop request");
         assert!(stop.contains(r#""method":"Player.Stop""#), "{stop}");
         assert!(stop.contains(r#""playerid":3"#), "{stop}");
+    }
+
+    #[test]
+    fn a_chromecast_that_hangs_up_is_an_error_not_a_panic() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server = std::thread::spawn(move || drop(listener.accept()));
+        let device = CastDevice {
+            control_url: format!("127.0.0.1:{port}"),
+            kind: CastKind::Chromecast,
+            ..session_device("Den")
+        };
+        assert!(chromecast_connect(&device).is_err());
+        server.join().expect("server");
     }
 
     fn session_device(name: &str) -> CastDevice {

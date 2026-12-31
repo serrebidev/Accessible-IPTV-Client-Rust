@@ -5,6 +5,10 @@ adjacent releases were part of the same fix stream, they are combined with a
 version range such as `0.2.2-0.2.3`. Each release's section below is its
 Forgejo release note, taken from this file by the release workflow.
 
+## Unreleased
+
+- Chromecast support uses a library that is still maintained, which also brings newer encryption and message libraries with security fixes.
+
 ## 0.4.77
 
 - Fix a crash on Linux when the app closes while its tray icon is in use.
